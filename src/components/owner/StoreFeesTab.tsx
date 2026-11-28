@@ -41,7 +41,6 @@ import {
   sanitizeUpiId,
 } from '../../utils/security';
 import {
-  DEFAULT_PROMO_BANNER_BUTTON_TEXT,
   DEFAULT_PROMO_BANNER_INTERVAL_MINUTES,
   MAX_CONGRATS_POPUP_SECONDS,
   MAX_PROMO_BANNER_INTERVAL_MINUTES,
@@ -86,13 +85,6 @@ export function StoreFeesTab({
     Boolean(settings.promoBannerEnabled)
   );
   const [promoTextInput, setPromoTextInput] = useState(settings.promoBannerText);
-  const [promoButtonTextInput, setPromoButtonTextInput] = useState(
-    settings.promoBannerButtonText || DEFAULT_PROMO_BANNER_BUTTON_TEXT
-  );
-  const [promoActionUrlInput, setPromoActionUrlInput] = useState(
-    settings.promoBannerActionUrl ||
-      (settings.promoBannerPhone ? `tel:+91${settings.promoBannerPhone}` : '')
-  );
   const [promoIntervalInput, setPromoIntervalInput] = useState(
     String(
       settings.promoBannerIntervalMinutes ?? DEFAULT_PROMO_BANNER_INTERVAL_MINUTES
@@ -162,19 +154,6 @@ export function StoreFeesTab({
   }, [settings.promoBannerText]);
 
   useEffect(() => {
-    setPromoButtonTextInput(
-      settings.promoBannerButtonText || DEFAULT_PROMO_BANNER_BUTTON_TEXT
-    );
-  }, [settings.promoBannerButtonText]);
-
-  useEffect(() => {
-    setPromoActionUrlInput(
-      settings.promoBannerActionUrl ||
-        (settings.promoBannerPhone ? `tel:+91${settings.promoBannerPhone}` : '')
-    );
-  }, [settings.promoBannerActionUrl, settings.promoBannerPhone]);
-
-  useEffect(() => {
     setPromoIntervalInput(
       String(
         settings.promoBannerIntervalMinutes ??
@@ -189,8 +168,7 @@ export function StoreFeesTab({
     const validated = validatePromoBannerDraft({
       promoBannerEnabled: nextEnabled,
       promoBannerText: promoTextInput,
-      promoBannerButtonText: promoButtonTextInput,
-      promoBannerActionUrl: promoActionUrlInput,
+      promoBannerActionUrl: '',
       promoBannerIntervalMinutes: promoIntervalInput,
     });
     if (!validated.ok) {
@@ -199,16 +177,13 @@ export function StoreFeesTab({
     }
     setPromoEnabledInput(validated.promoBannerEnabled);
     setPromoTextInput(validated.promoBannerText);
-    setPromoButtonTextInput(validated.promoBannerButtonText);
-    setPromoActionUrlInput(validated.promoBannerActionUrl);
     setPromoIntervalInput(String(validated.promoBannerIntervalMinutes));
     setSavingKey('promoBanner');
     try {
       await updateStoreSettings({
         promoBannerEnabled: validated.promoBannerEnabled,
         promoBannerText: validated.promoBannerText,
-        promoBannerButtonText: validated.promoBannerButtonText,
-        promoBannerActionUrl: validated.promoBannerActionUrl,
+        promoBannerActionUrl: '',
         promoBannerIntervalMinutes: validated.promoBannerIntervalMinutes,
         promoBannerPhone: '',
       });
@@ -879,7 +854,7 @@ export function StoreFeesTab({
               </h2>
               <p className="text-xs text-slate-600 mt-1">
                 Slim ~70px strip at the top of Customer App where an animated scooter
-                rider pulls your offer banner &amp; button immediately on load and repeats
+                rider pulls your offer banner immediately on load and repeats
                 every saved interval.
               </p>
               <p
@@ -928,49 +903,9 @@ export function StoreFeesTab({
                 maxLength={160}
                 value={promoTextInput}
                 onChange={(e) => setPromoTextInput(e.target.value)}
-                placeholder="e.g. Summer Offer: Flat ₹20 OFF on 20L Water Cans!"
+                placeholder="e.g. Summer Offer: Flat ₹20 OFF on 20L Water Cans! Fast 15-Min Delivery"
                 className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:border-blue-700"
               />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label
-                  htmlFor="owner-promo-banner-btn-text-input"
-                  className="block text-xs font-bold text-slate-800 mb-1"
-                >
-                  Button Text
-                </label>
-                <input
-                  id="owner-promo-banner-btn-text-input"
-                  data-testid="owner-promo-banner-btn-text-input"
-                  type="text"
-                  maxLength={28}
-                  value={promoButtonTextInput}
-                  onChange={(e) => setPromoButtonTextInput(e.target.value)}
-                  placeholder="Order Now"
-                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:border-blue-700"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="owner-promo-banner-url-input"
-                  className="block text-xs font-bold text-slate-800 mb-1"
-                >
-                  Optional Action URL
-                </label>
-                <input
-                  id="owner-promo-banner-url-input"
-                  data-testid="owner-promo-banner-url-input"
-                  type="text"
-                  maxLength={300}
-                  value={promoActionUrlInput}
-                  onChange={(e) => setPromoActionUrlInput(e.target.value)}
-                  placeholder="https://wa.me/91... or leave blank"
-                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:border-blue-700"
-                />
-              </div>
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 pt-0.5">

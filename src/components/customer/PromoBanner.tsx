@@ -1,40 +1,28 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, ExternalLink, Mail, Phone } from 'lucide-react';
 import type { StoreSettings } from '../../types';
 import {
-  DEFAULT_PROMO_BANNER_BUTTON_TEXT,
   DEFAULT_PROMO_BANNER_INTERVAL_MINUTES,
-  resolvePromoActionTarget,
-  sanitizePromoBannerButtonText,
   sanitizePromoBannerIntervalMinutes,
   shouldShowPromoBanner,
 } from '../../utils/customerFeatures';
-import { triggerPhoneCall } from '../../utils/androidIntents';
 
 interface PromoBannerProps {
   settings: Pick<
     StoreSettings,
     | 'promoBannerEnabled'
     | 'promoBannerText'
-    | 'promoBannerButtonText'
-    | 'promoBannerActionUrl'
     | 'promoBannerIntervalMinutes'
-    | 'promoBannerPhone'
   >;
 }
 
 /**
- * Slim (~70px high, search-bar-sized) Running Rider Ad Banner for the Customer App.
- * An animated scooter rider pulls the offer placard + working CTA button across the strip
+ * Slim (~70px high) Running Rider Ad Banner for the Customer App.
+ * An animated scooter rider pulls the full-width offer placard across the strip
  * and repeats the ride-in animation at the Owner's configured interval (default 1 min).
  */
 export function PromoBanner({ settings }: PromoBannerProps) {
   const isVisible = shouldShowPromoBanner(settings);
   const offerText = (settings.promoBannerText ?? '').trim();
-  const buttonText = sanitizePromoBannerButtonText(
-    settings.promoBannerButtonText,
-    DEFAULT_PROMO_BANNER_BUTTON_TEXT
-  );
   const intervalMinutes = sanitizePromoBannerIntervalMinutes(
     settings.promoBannerIntervalMinutes,
     DEFAULT_PROMO_BANNER_INTERVAL_MINUTES
@@ -52,85 +40,11 @@ export function PromoBanner({ settings }: PromoBannerProps) {
       setRunCount((prev) => prev + 1);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isVisible, intervalMinutes, offerText, buttonText]);
+  }, [isVisible, intervalMinutes, offerText]);
 
   if (!isVisible) {
     return null;
   }
-
-  const actionTarget = resolvePromoActionTarget(
-    settings.promoBannerActionUrl,
-    settings.promoBannerPhone
-  );
-
-  const ctaBaseClasses =
-    'inline-flex items-center gap-1 px-2.5 sm:px-3.5 h-8 rounded-lg bg-blue-700 hover:bg-blue-800 active:scale-[0.98] text-white text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 shadow-xs transition-colors cursor-pointer';
-
-  const renderActionButton = () => {
-    if (actionTarget.kind === 'external') {
-      return (
-        <a
-          href={actionTarget.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="customer-promo-banner-cta"
-          className={ctaBaseClasses}
-        >
-          <span>{buttonText}</span>
-          <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-        </a>
-      );
-    }
-
-    if (actionTarget.kind === 'tel') {
-      return (
-        <a
-          href={actionTarget.href}
-          data-testid="customer-promo-banner-cta"
-          onClick={(e) => {
-            if (actionTarget.phone10) {
-              e.preventDefault();
-              triggerPhoneCall(actionTarget.phone10);
-            }
-          }}
-          className={ctaBaseClasses}
-        >
-          <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
-          <span>{buttonText}</span>
-        </a>
-      );
-    }
-
-    if (actionTarget.kind === 'mailto') {
-      return (
-        <a
-          href={actionTarget.href}
-          data-testid="customer-promo-banner-cta"
-          className={ctaBaseClasses}
-        >
-          <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
-          <span>{buttonText}</span>
-        </a>
-      );
-    }
-
-    return (
-      <button
-        type="button"
-        data-testid="customer-promo-banner-cta"
-        onClick={() => {
-          const catalogEl = document.getElementById('customer-catalog');
-          if (catalogEl) {
-            catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
-        }}
-        className={ctaBaseClasses}
-      >
-        <span>{buttonText}</span>
-        <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-      </button>
-    );
-  };
 
   return (
     <section aria-label="Running Rider Offer Banner" className="mb-4">
@@ -138,7 +52,7 @@ export function PromoBanner({ settings }: PromoBannerProps) {
         data-testid="customer-promo-banner"
         data-interval-minutes={intervalMinutes}
         data-run-count={runCount}
-        className="relative h-[70px] w-full rounded-2xl border border-blue-200 bg-gradient-to-r from-sky-50 via-blue-50/90 to-amber-50/80 shadow-xs overflow-hidden flex items-center px-2 sm:px-3 pb-1.5"
+        className="relative min-h-[70px] w-full rounded-2xl border border-blue-200 bg-gradient-to-r from-sky-50 via-blue-50/90 to-amber-50/80 shadow-xs overflow-hidden flex items-center px-2 sm:px-3 pt-1.5 pb-2.5"
       >
         {/* Subtle Road Track along bottom edge */}
         <div
@@ -153,17 +67,14 @@ export function PromoBanner({ settings }: PromoBannerProps) {
           key={runCount}
           className="dd-rider-train relative z-10 w-full flex items-center gap-0 min-w-0"
         >
-          {/* Pulled Ad Placard */}
-          <div className="flex-1 min-w-0 h-[50px] rounded-xl border border-amber-300/90 bg-white/95 px-2.5 sm:px-3.5 shadow-xs flex items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <p
-                data-testid="customer-promo-banner-text"
-                className="text-[11px] sm:text-sm font-extrabold text-slate-900 leading-tight line-clamp-2"
-              >
-                {offerText}
-              </p>
-            </div>
-            {renderActionButton()}
+          {/* Full Left-Side Pulled Offer Placard (2 clean lines, zero truncation) */}
+          <div className="flex-1 min-w-0 min-h-[50px] rounded-xl border border-amber-300/90 bg-white/95 px-3 sm:px-4 py-1.5 shadow-xs flex items-center">
+            <p
+              data-testid="customer-promo-banner-text"
+              className="w-full text-xs sm:text-sm font-extrabold text-slate-900 leading-snug whitespace-normal break-words"
+            >
+              {offerText}
+            </p>
           </div>
 
           {/* Tow Hitch Bar Connecting Banner to Scooter */}
