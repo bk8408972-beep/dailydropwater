@@ -1626,7 +1626,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                       className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between transition-shadow hover:shadow-sm"
                     >
                       <div>
-                        <div className="relative aspect-[4/3] bg-slate-100 overflow-hidden">
+                        <div className="relative aspect-[4/3] bg-white border-b border-slate-100 p-2 overflow-hidden">
                           <ProductImage product={product} />
                           {pricing.isDiscountActive && (
                             <span

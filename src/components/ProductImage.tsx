@@ -9,10 +9,11 @@ interface ProductImageProps {
 }
 
 export function ProductImage({ product, className = '' }: ProductImageProps) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = resolveProductImage(product);
+  const failed = !src || failedSrc === src;
 
-  if (failed || !src) {
+  if (failed) {
     const FallbackIcon =
       product.category === 'Cold Drinks'
         ? CupSoda
@@ -22,7 +23,7 @@ export function ProductImage({ product, className = '' }: ProductImageProps) {
 
     return (
       <div
-        className={`w-full h-full bg-gradient-to-br from-blue-50 via-cyan-50 to-slate-100 flex flex-col items-center justify-center p-4 text-center ${className}`}
+        className={`w-full h-full bg-white flex flex-col items-center justify-center p-4 text-center ${className}`}
         aria-label={product.name}
       >
         <FallbackIcon className="w-10 h-10 text-blue-700 mb-2" aria-hidden="true" />
@@ -39,8 +40,8 @@ export function ProductImage({ product, className = '' }: ProductImageProps) {
       alt={product.name}
       referrerPolicy="no-referrer"
       loading="lazy"
-      onError={() => setFailed(true)}
-      className={`w-full h-full object-cover ${className}`}
+      onError={() => setFailedSrc(src)}
+      className={`w-full h-full object-contain bg-white ${className}`}
     />
   );
 }

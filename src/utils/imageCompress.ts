@@ -6,8 +6,13 @@ export interface CompressedImageResult {
   height: number;
 }
 
-const MAX_DIMENSION = 300;
-const MAX_TARGET_BYTES = 50 * 1024; // 50 KB cap for product catalog thumbnails
+export const PRODUCT_IMAGE_MAX_DIMENSION = 800;
+export const PRODUCT_IMAGE_FALLBACK_DIMENSION = 640;
+export const PRODUCT_IMAGE_MAX_BYTES = 200 * 1024; // ~200 KB cap for sharp product labels in Firebase RTDB
+export const PRODUCT_IMAGE_QUALITIES: readonly number[] = [
+  0.92, 0.85, 0.78, 0.7, 0.6, 0.5,
+];
+
 const DELIVERY_PHOTO_MAX_DIMENSION = 720;
 const DELIVERY_PHOTO_MAX_BYTES = 145 * 1024; // Strictly under 150 KB for Firebase RTDB
 
@@ -18,12 +23,26 @@ export function estimateDataUrlBytes(dataUrl: string): number {
   return Math.ceil((base64.length * 3) / 4);
 }
 
+export function computeScaledDimensions(
+  naturalWidth: number,
+  naturalHeight: number,
+  maxDim: number
+): { width: number; height: number } {
+  const safeW = Number.isFinite(naturalWidth) && naturalWidth > 0 ? naturalWidth : maxDim;
+  const safeH = Number.isFinite(naturalHeight) && naturalHeight > 0 ? naturalHeight : maxDim;
+  const scale = Math.min(1, maxDim / Math.max(safeW, safeH));
+  return {
+    width: Math.max(48, Math.round(safeW * scale)),
+    height: Math.max(48, Math.round(safeH * scale)),
+  };
+}
+
 async function compressImageWithCap(
   file: File,
   startMaxDim: number,
   fallbackMaxDim: number,
   maxBytes: number,
-  qualities: number[]
+  qualities: readonly number[]
 ): Promise<CompressedImageResult> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
@@ -49,7 +68,7 @@ async function compressImageWithCap(
     element.src = rawDataUrl;
   });
 
-  const dimensions = [startMaxDim, fallbackMaxDim, Math.round(fallbackMaxDim * 0.7)];
+  const dimensions = [startMaxDim, fallbackMaxDim, Math.round(fallbackMaxDim * 0.75)];
 
   let bestDataUrl = '';
   let bestWidth = 0;
@@ -57,12 +76,11 @@ async function compressImageWithCap(
   let bestBytes = Infinity;
 
   for (const maxDim of dimensions) {
-    const scale = Math.min(
-      1,
-      maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+    const { width, height } = computeScaledDimensions(
+      img.naturalWidth,
+      img.naturalHeight,
+      maxDim
     );
-    const width = Math.max(48, Math.round((img.naturalWidth || maxDim) * scale));
-    const height = Math.max(48, Math.round((img.naturalHeight || maxDim) * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -72,9 +90,11 @@ async function compressImageWithCap(
       throw new Error('Canvas compression is unavailable on this browser.');
     }
 
-    // White background so transparent PNGs convert cleanly to JPEG
+    // White background so transparent PNGs convert cleanly to JPEG with sharp downscaling
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, width, height);
 
     for (const quality of qualities) {
@@ -108,18 +128,19 @@ async function compressImageWithCap(
 }
 
 /**
- * Compresses an uploaded gallery photo via HTML5 Canvas to max 300x300px,
- * JPEG quality 0.7 (stepping down automatically if needed to guarantee < 50 KB).
+ * Compresses an uploaded product gallery photo via HTML5 Canvas to max 800px,
+ * starting at high JPEG quality (0.92) and stepping down only if needed to stay
+ * within ~200 KB in Firebase Realtime Database so bottle/can labels stay sharp.
  */
 export async function compressProductImageFile(
   file: File
 ): Promise<CompressedImageResult> {
   return compressImageWithCap(
     file,
-    MAX_DIMENSION,
-    220,
-    MAX_TARGET_BYTES,
-    [0.7, 0.58, 0.46, 0.35]
+    PRODUCT_IMAGE_MAX_DIMENSION,
+    PRODUCT_IMAGE_FALLBACK_DIMENSION,
+    PRODUCT_IMAGE_MAX_BYTES,
+    PRODUCT_IMAGE_QUALITIES
   );
 }
 

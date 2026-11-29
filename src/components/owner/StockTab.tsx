@@ -474,10 +474,10 @@ export function StockTab({ products, onNotify }: StockTabProps) {
                   <img
                     src={newImageDataUrl}
                     alt="Compressed product preview"
-                    className="w-10 h-10 rounded-lg object-cover border border-slate-200"
+                    className="w-12 h-12 rounded-lg object-contain bg-white p-0.5 border border-slate-200"
                   />
                   <span className="text-xs font-semibold text-emerald-700 tabular-nums">
-                    Ready ({newImageSizeKb ?? '<50'} KB)
+                    Ready ({newImageSizeKb ?? '≤200'} KB)
                   </span>
                   <button
                     type="button"
@@ -493,7 +493,7 @@ export function StockTab({ products, onNotify }: StockTabProps) {
                 </div>
               ) : (
                 <span className="text-xs text-slate-500">
-                  Auto-compressed (&lt;50 KB) for instant Customer App loading
+                  High-clarity upload (up to 200 KB, max 800px) for sharp product labels
                 </span>
               )}
             </div>
@@ -550,7 +550,7 @@ export function StockTab({ products, onNotify }: StockTabProps) {
                 className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col justify-between gap-4"
               >
                 <div className="flex items-start gap-3.5">
-                  <div className="w-20 h-20 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200">
+                  <div className="w-20 h-20 rounded-xl overflow-hidden bg-white p-1 shrink-0 border border-slate-200">
                     <ProductImage product={product} />
                   </div>
                   <div className="min-w-0 flex-1">
