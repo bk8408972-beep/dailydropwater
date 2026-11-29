@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Banknote,
   Bell,
   Building2,
@@ -10,6 +11,7 @@ import {
   Copy,
   ExternalLink,
   History,
+  Lock,
   LogOut,
   Mail,
   MapPin,
@@ -19,6 +21,7 @@ import {
   Phone,
   Play,
   Power,
+  Radar,
   Radio,
   RotateCcw,
   Square,
@@ -28,6 +31,8 @@ import {
 } from 'lucide-react';
 import type {
   CanonicalOrderStatus,
+  DeliveryZone,
+  GeoPoint,
   Order,
   RiderRecord,
   StoreSettings,
@@ -35,6 +40,8 @@ import type {
 import {
   authenticateRider,
   dbPatch,
+  DELIVERY_ZONES_DB_PATH,
+  ensureDeliveryZonesSeeded,
   sanitizeFirebaseKey,
   subscribePath,
 } from '../services/firebaseDb';
@@ -53,7 +60,14 @@ import {
   shouldAutoUnassignOrder,
 } from '../utils/orderTimer';
 import { formatOrderIdLabel } from '../utils/orderSequence';
-import { formatRelativeTime } from '../utils/geo';
+import { formatDistanceKm, formatRelativeTime } from '../utils/geo';
+import {
+  checkRiderGeoFence,
+  doesOrderMatchRiderZone,
+  normalizeDeliveryZonesMap,
+  resolveRiderAssignedZone,
+  RIDER_OUTSIDE_ZONE_BANNER,
+} from '../utils/zones';
 import {
   buildGoogleMapsDrivingDirectionsUrl,
   buildPhoneCallUrl,
@@ -138,7 +152,8 @@ export function RiderApp() {
   const sessionLoggedInAtRef = useRef<number>(
     initialSavedSession?.loggedInAt ?? Date.now()
   );
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [allAssignedOrders, setAllAssignedOrders] = useState<Order[]>([]);
+  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(
     DEFAULT_STORE_SETTINGS
   );
@@ -175,22 +190,33 @@ export function RiderApp() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Live GPS broadcasting state (every 5s while Duty ON)
+  // Live GPS broadcasting & Geo-Fence monitoring state
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'active' | 'error'>('idle');
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [lastGpsSentAt, setLastGpsSentAt] = useState<number | null>(null);
+  const [riderLiveCoords, setRiderLiveCoords] = useState<GeoPoint | null>(null);
   const latestCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
-  // Sync live Owner support contact (mobile & email) from Firebase /storeSettings
+  // Sync live Owner support contact & Delivery Zones from Firebase
   useEffect(() => {
     let active = true;
-    const unsub = subscribePath<Partial<StoreSettings>>('storeSettings', (raw) => {
+    const unsubSettings = subscribePath<Partial<StoreSettings>>('storeSettings', (raw) => {
       if (!active) return;
-      setStoreSettings(normalizeStoreSettings(raw));
+      const normalized = normalizeStoreSettings(raw);
+      setStoreSettings(normalized);
+      void ensureDeliveryZonesSeeded(normalized);
     });
+    const unsubZones = subscribePath<Record<string, DeliveryZone>>(
+      DELIVERY_ZONES_DB_PATH,
+      (raw) => {
+        if (!active) return;
+        setDeliveryZones(normalizeDeliveryZonesMap(raw));
+      }
+    );
     return () => {
       active = false;
-      unsub();
+      unsubSettings();
+      unsubZones();
     };
   }, []);
   const lastBroadcastMsRef = useRef<number>(0);
@@ -220,6 +246,7 @@ export function RiderApp() {
   const notifiedAssignmentKeysRef = useRef<Set<string>>(new Set());
   const prevDutyOnlineRef = useRef<boolean>(Boolean(initialSavedSession?.isOnline));
   const activeAlarmCountRef = useRef(0);
+  const isOutsideAssignedZoneRef = useRef(false);
 
   const stopCameraStream = () => {
     if (streamRef.current) {
@@ -237,7 +264,7 @@ export function RiderApp() {
     const unsubNotifClick = subscribeNotificationClickMessages((payload) => {
       if (payload.role && payload.role !== 'rider') return;
       setRiderTab('active');
-      if (activeAlarmCountRef.current > 0) {
+      if (activeAlarmCountRef.current > 0 && !isOutsideAssignedZoneRef.current) {
         ensureOrderAlertAudioPlaying('rider');
         setIsRinging(true);
       }
@@ -296,7 +323,7 @@ export function RiderApp() {
     const unsubOrders = subscribePath<Record<string, Order>>('orders', (data) => {
       if (!active) return;
       if (!data) {
-        setOrders([]);
+        setAllAssignedOrders([]);
         setOrdersLoaded(true);
         return;
       }
@@ -304,7 +331,7 @@ export function RiderApp() {
         .map(([id, ord]) => ({ ...ord, id: ord.id || id }))
         .filter((ord) => ord.assignedRiderId === sessionRiderId)
         .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-      setOrders(list);
+      setAllAssignedOrders(list);
       setOrdersLoaded(true);
     });
 
@@ -314,6 +341,48 @@ export function RiderApp() {
       unsubOrders();
     };
   }, [sessionRiderId]);
+
+  // Strict Fixed Zone Lock: Rider can ONLY view/accept active orders tagged with their Owner-assigned zone
+  const assignedZoneRecord = useMemo(
+    () => (rider ? resolveRiderAssignedZone(rider, deliveryZones) : null),
+    [rider, deliveryZones]
+  );
+
+  const orders = useMemo(() => {
+    if (!rider) return [];
+    return allAssignedOrders.filter((ord) => {
+      if (!isActiveOrderStatus(ord.status)) return true;
+      return doesOrderMatchRiderZone(ord, rider);
+    });
+  }, [allAssignedOrders, rider]);
+
+  const effectiveRiderCoords = useMemo<GeoPoint | null>(() => {
+    if (riderLiveCoords) return riderLiveCoords;
+    if (
+      rider?.liveLocation &&
+      typeof rider.liveLocation.lat === 'number' &&
+      typeof rider.liveLocation.lng === 'number'
+    ) {
+      return { lat: rider.liveLocation.lat, lng: rider.liveLocation.lng };
+    }
+    return null;
+  }, [riderLiveCoords, rider?.liveLocation]);
+
+  const geoFenceStatus = useMemo(
+    () =>
+      rider
+        ? checkRiderGeoFence(effectiveRiderCoords, rider, deliveryZones)
+        : {
+            outsideZone: false,
+            assignedZone: null,
+            distanceKm: null,
+            bannerMessage: null,
+          },
+    [effectiveRiderCoords, rider, deliveryZones]
+  );
+
+  const isOutsideAssignedZone = geoFenceStatus.outsideZone;
+  isOutsideAssignedZoneRef.current = isOutsideAssignedZone;
 
   const activeDeliveries = useMemo(
     () => orders.filter((o) => isActiveOrderStatus(o.status)),
@@ -406,18 +475,19 @@ export function RiderApp() {
     }
   }, [sessionRiderId, awaitingAcceptanceOrders, nowMs, rider?.name]);
 
-  // Continuously watch GPS and push /riders/{riderId}/liveLocation AND /orders/{orderId} (riderLat/riderLng)
-  // every 5 seconds while Duty ON or while any order is out_for_delivery
+  // Continuously monitor rider's live phone GPS for strict Geo-Fence enforcement while logged in,
+  // and push /riders/{riderId}/liveLocation & /orders/{orderId} every 5s when Duty ON or out_for_delivery
   const isDutyOnline = Boolean(rider?.isOnline);
   const hasOutForDeliveryOrders = outForDeliveryIds.length > 0;
-  const shouldTrackGps = Boolean(
+  const shouldBroadcastGps = Boolean(
     sessionRiderId && (isDutyOnline || hasOutForDeliveryOrders)
   );
 
   useEffect(() => {
-    if (!shouldTrackGps || !sessionRiderId) {
+    if (!sessionRiderId) {
       setGpsStatus('idle');
       setGpsError(null);
+      setRiderLiveCoords(null);
       latestCoordsRef.current = null;
       return;
     }
@@ -432,7 +502,7 @@ export function RiderApp() {
     const safeRiderId = sanitizeFirebaseKey(sessionRiderId);
 
     const pushLiveLocation = async (lat: number, lng: number) => {
-      if (!active) return;
+      if (!active || !shouldBroadcastGps) return;
       const now = Date.now();
       lastBroadcastMsRef.current = now;
       const fixedLat = Number(lat.toFixed(6));
@@ -479,12 +549,17 @@ export function RiderApp() {
       (pos) => {
         if (!active) return;
         const { latitude, longitude } = pos.coords;
-        latestCoordsRef.current = { lat: latitude, lng: longitude };
+        const fixed = {
+          lat: Number(latitude.toFixed(6)),
+          lng: Number(longitude.toFixed(6)),
+        };
+        latestCoordsRef.current = fixed;
+        setRiderLiveCoords(fixed);
         setGpsStatus('active');
         setGpsError(null);
-        // Push immediately on first fix or if >= 5s since last broadcast
-        if (Date.now() - lastBroadcastMsRef.current >= 5000) {
-          void pushLiveLocation(latitude, longitude);
+        // Push to Firebase immediately on first fix or if >= 5s since last broadcast when Duty ON / active delivery
+        if (shouldBroadcastGps && Date.now() - lastBroadcastMsRef.current >= 5000) {
+          void pushLiveLocation(fixed.lat, fixed.lng);
         }
       },
       (err) => {
@@ -492,7 +567,7 @@ export function RiderApp() {
         setGpsStatus('error');
         setGpsError(
           err.code === err.PERMISSION_DENIED
-            ? 'Location permission denied. Enable GPS so customers and Owner can track you live.'
+            ? 'Location permission denied. Enable GPS for zone verification and live tracking.'
             : 'Waiting for clear GPS signal…'
         );
       },
@@ -500,7 +575,7 @@ export function RiderApp() {
     );
 
     const intervalId = window.setInterval(() => {
-      if (!active) return;
+      if (!active || !shouldBroadcastGps) return;
       const coords = latestCoordsRef.current;
       if (coords && Date.now() - lastBroadcastMsRef.current >= 4800) {
         void pushLiveLocation(coords.lat, coords.lng);
@@ -512,7 +587,7 @@ export function RiderApp() {
       navigator.geolocation.clearWatch(watchId);
       window.clearInterval(intervalId);
     };
-  }, [sessionRiderId, isDutyOnline, shouldTrackGps]);
+  }, [sessionRiderId, isDutyOnline, shouldBroadcastGps]);
 
   // Maintain silent background AudioContext + looping silent <audio> + Media Session metadata
   // whenever Rider Duty is ON so Android Chrome keeps the tab awake over YouTube / lock screen.
@@ -565,7 +640,7 @@ export function RiderApp() {
     };
   }, [sessionRiderId, isDutyOnline]);
 
-  // Immediately resume loud gain=1.0 siren when window regains focus ONLY if a new order alarm is actively ringing
+  // Immediately resume loud gain=1.0 siren when window regains focus ONLY if a new order alarm is actively ringing AND rider is inside assigned zone
   useEffect(() => {
     if (!sessionRiderId) return;
     const handleRegainFocus = () => {
@@ -573,6 +648,7 @@ export function RiderApp() {
       if (
         document.visibilityState === 'visible' &&
         isDutyOnline &&
+        !isOutsideAssignedZoneRef.current &&
         activeAlarmCountRef.current > 0
       ) {
         ensureOrderAlertAudioPlaying('rider');
@@ -589,10 +665,18 @@ export function RiderApp() {
   }, [sessionRiderId, isDutyOnline]);
 
   // 100% SILENT on Duty ON & while waiting for orders.
+  // Automatically PAUSED/MUTED whenever rider moves outside their assigned zone geo-fence.
   // Trigger loud siren (gain=1.0), heavy vibration, and top notification banner automatically
-  // ONLY when a new order arrives or is assigned (until accepted or rejected).
+  // ONLY when a new order arrives or is assigned (until accepted or rejected) AND rider is inside zone.
   useEffect(() => {
     if (!sessionRiderId) {
+      stopOrderAlertLoop();
+      setIsRinging(false);
+      setActiveAlarmOrderIds([]);
+      return;
+    }
+
+    if (isOutsideAssignedZone) {
       stopOrderAlertLoop();
       setIsRinging(false);
       setActiveAlarmOrderIds([]);
@@ -641,18 +725,34 @@ export function RiderApp() {
       ensureOrderAlertAudioPlaying('rider');
       setIsRinging(true);
     }
-  }, [sessionRiderId, isDutyOnline, ordersLoaded, awaitingAcceptanceOrders]);
+  }, [
+    sessionRiderId,
+    isDutyOnline,
+    isOutsideAssignedZone,
+    ordersLoaded,
+    awaitingAcceptanceOrders,
+  ]);
 
-  // Automatically play siren loop ONLY while newly assigned orders await acceptance during Duty ON
+  // Automatically play siren loop ONLY while newly assigned orders await acceptance during Duty ON AND inside assigned zone
   useEffect(() => {
-    if (sessionRiderId && isDutyOnline && ringingAssignedOrders.length > 0) {
+    if (
+      sessionRiderId &&
+      isDutyOnline &&
+      !isOutsideAssignedZone &&
+      ringingAssignedOrders.length > 0
+    ) {
       startRiderAlarmLoop();
       setIsRinging(true);
     } else {
       stopOrderAlertLoop();
       setIsRinging(false);
     }
-  }, [sessionRiderId, isDutyOnline, ringingAssignedOrders.length]);
+  }, [
+    sessionRiderId,
+    isDutyOnline,
+    isOutsideAssignedZone,
+    ringingAssignedOrders.length,
+  ]);
 
   const handleEnableBackgroundAlerts = async () => {
     setRingtoneError(null);
@@ -930,6 +1030,16 @@ export function RiderApp() {
     >
   ) => {
     if (nextStatus === 'accepted') {
+      if (rider && !doesOrderMatchRiderZone(order, rider)) {
+        setActionMessage(
+          `This order belongs to a different zone and cannot be accepted by your account.`
+        );
+        return;
+      }
+      if (isOutsideAssignedZone) {
+        setActionMessage(RIDER_OUTSIDE_ZONE_BANNER);
+        return;
+      }
       const cap = canRiderAcceptAnotherOrder(
         orders,
         sessionRiderId,
@@ -1283,8 +1393,38 @@ export function RiderApp() {
         </div>
       </header>
 
+      {/* Strict Live GPS Geo-Fence Banner (Auto-pauses & mutes alerts when rider moves outside assigned zone) */}
+      {isOutsideAssignedZone && (
+        <div
+          role="alert"
+          data-testid="rider-outside-zone-banner"
+          className="bg-red-600 text-white border-b border-red-700 shadow-sm"
+        >
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-red-100 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold leading-snug">
+                  {geoFenceStatus.bannerMessage || RIDER_OUTSIDE_ZONE_BANNER}
+                </p>
+                {geoFenceStatus.assignedZone && (
+                  <p className="text-xs text-red-100 font-semibold mt-0.5 tabular-nums">
+                    Assigned Zone: {geoFenceStatus.assignedZone.name} (
+                    {geoFenceStatus.assignedZone.radiusKm} km radius)
+                    {geoFenceStatus.distanceKm !== null
+                      ? ` · Currently ${formatDistanceKm(geoFenceStatus.distanceKm)} from center`
+                      : ''}{' '}
+                    · Order alerts paused
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Automatic New Delivery Assignment Alert Banner (plays automatically until accepted or rejected) */}
-      {isRinging && ringingAssignedOrders.length > 0 && (
+      {!isOutsideAssignedZone && isRinging && ringingAssignedOrders.length > 0 && (
         <div
           role="alert"
           data-testid="rider-ringing-banner"
@@ -1359,6 +1499,31 @@ export function RiderApp() {
                     ? `Last selfie check-in: ${formatTimestamp(rider.dutyOnTime)}`
                     : 'Capture a live front-camera selfie to start receiving orders.'}
                 </p>
+                {/* Fixed Owner-Assigned Zone Lock Badge (read-only; no manual dropdown) */}
+                <div
+                  data-testid="rider-locked-zone-badge"
+                  className={`inline-flex flex-wrap items-center gap-1.5 mt-2 px-2.5 py-1 rounded-lg border text-xs font-bold ${
+                    isOutsideAssignedZone
+                      ? 'bg-red-50 border-red-300 text-red-800'
+                      : assignedZoneRecord || rider.assignedZoneName
+                        ? 'bg-blue-50 border-blue-200 text-blue-900'
+                        : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <Radar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    Assigned Zone:{' '}
+                    {assignedZoneRecord
+                      ? `${assignedZoneRecord.name} (${assignedZoneRecord.radiusKm} km lock)`
+                      : rider.assignedZoneName || 'Unassigned (Contact Owner)'}
+                  </span>
+                  {geoFenceStatus.distanceKm !== null && assignedZoneRecord && (
+                    <span className="tabular-nums opacity-85">
+                      · {formatDistanceKm(geoFenceStatus.distanceKm)} from center
+                    </span>
+                  )}
+                </div>
                 {rider.isOnline && (
                   <>
                     <p
@@ -1678,6 +1843,14 @@ export function RiderApp() {
                             >
                               {formatOrderIdLabel(order)}
                             </span>
+                            {order.deliveryZoneName && (
+                              <span
+                                data-testid={`rider-order-zone-${order.id}`}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
+                              >
+                                Zone: {order.deliveryZoneName}
+                              </span>
+                            )}
                             <span>· {formatTimestamp(order.createdAt)}</span>
                           </div>
                           <h3 className="font-display text-lg font-bold text-slate-900 mt-1">
@@ -1879,7 +2052,7 @@ export function RiderApp() {
                           <div className="grid grid-cols-[1fr_auto] gap-2">
                             <button
                               type="button"
-                              disabled={busy || !acceptCapacity.allowed}
+                              disabled={busy || !acceptCapacity.allowed || isOutsideAssignedZone}
                               data-testid={`rider-accept-order-${order.id}`}
                               onClick={() =>
                                 void handleUpdateOrderStep(order, 'accepted')
@@ -1890,9 +2063,11 @@ export function RiderApp() {
                               <span>
                                 {busy
                                   ? 'Accepting…'
-                                  : !acceptCapacity.allowed
-                                    ? 'Max 5 Active Orders'
-                                    : 'Step 1: Accept Order'}
+                                  : isOutsideAssignedZone
+                                    ? 'Return to Assigned Zone'
+                                    : !acceptCapacity.allowed
+                                      ? 'Max 5 Active Orders'
+                                      : 'Step 1: Accept Order'}
                               </span>
                             </button>
 

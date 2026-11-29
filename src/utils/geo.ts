@@ -6,6 +6,9 @@ export const TOLICHOWKI_CENTER = {
   label: 'Store Base Location',
 } as const;
 
+export const DEFAULT_STORE_LAT = TOLICHOWKI_CENTER.lat;
+export const DEFAULT_STORE_LNG = TOLICHOWKI_CENTER.lng;
+
 export const DELIVERY_RADIUS_KM = 3.0;
 
 const EARTH_RADIUS_KM = 6371;
@@ -142,6 +145,11 @@ export function estimateEtaMinutes(distanceKm: number): number {
   if (!Number.isFinite(distanceKm) || distanceKm <= 0) return 2;
   const rawMinutes = (distanceKm / 15) * 60 + 1;
   return Math.max(2, Math.round(rawMinutes));
+}
+
+export function formatDistanceKm(distanceKm: number): string {
+  if (!Number.isFinite(distanceKm) || distanceKm < 0) return '0.00 km';
+  return `${(Math.round(distanceKm * 100) / 100).toFixed(2)} km`;
 }
 
 export function formatShortDistanceKm(distanceKm: number): string {

@@ -22,6 +22,8 @@ export interface PersistentRiderSession {
   isOnline: boolean;
   loggedInAt: number;
   dutyOnTime?: number | null;
+  assignedZoneId?: string | null;
+  assignedZoneName?: string | null;
 }
 
 export interface StorageLike {
@@ -112,6 +114,14 @@ export function loadRiderSession(
         typeof parsed.dutyOnTime === 'number' && Number.isFinite(parsed.dutyOnTime)
           ? parsed.dutyOnTime
           : null,
+      assignedZoneId:
+        typeof parsed.assignedZoneId === 'string' && parsed.assignedZoneId.trim()
+          ? parsed.assignedZoneId.trim()
+          : null,
+      assignedZoneName:
+        typeof parsed.assignedZoneName === 'string' && parsed.assignedZoneName.trim()
+          ? parsed.assignedZoneName.trim()
+          : null,
     };
   } catch {
     return null;
@@ -119,7 +129,10 @@ export function loadRiderSession(
 }
 
 export function saveRiderSession(
-  rider: Pick<RiderRecord, 'id' | 'name' | 'mobile' | 'isOnline' | 'dutyOnTime'>,
+  rider: Pick<
+    RiderRecord,
+    'id' | 'name' | 'mobile' | 'isOnline' | 'dutyOnTime' | 'assignedZoneId' | 'assignedZoneName'
+  >,
   storage: StorageLike | null = getDefaultStorage(),
   existingLoggedInAt?: number
 ): PersistentRiderSession {
@@ -130,6 +143,8 @@ export function saveRiderSession(
     isOnline: Boolean(rider.isOnline),
     loggedInAt: existingLoggedInAt ?? Date.now(),
     dutyOnTime: rider.dutyOnTime ?? null,
+    assignedZoneId: rider.assignedZoneId ?? null,
+    assignedZoneName: rider.assignedZoneName ?? null,
   };
   try {
     storage?.setItem(RIDER_SESSION_STORAGE_KEY, JSON.stringify(session));
@@ -165,6 +180,8 @@ export function buildHydratedRiderFromSession(
     isActive: true,
     isOnline: session.isOnline,
     dutyOnTime: session.dutyOnTime ?? null,
+    assignedZoneId: session.assignedZoneId ?? null,
+    assignedZoneName: session.assignedZoneName ?? null,
     createdAt: session.loggedInAt,
   };
 }

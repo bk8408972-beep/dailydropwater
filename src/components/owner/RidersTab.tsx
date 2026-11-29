@@ -6,12 +6,13 @@ import {
   MapPin,
   Phone,
   Plus,
+  Radar,
   ShieldBan,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
-import type { Order, RiderRecord } from '../../types';
+import type { DeliveryZone, Order, RiderRecord } from '../../types';
 import {
   clearRiderCompletedHistory,
   ownerDeleteOrder,
@@ -42,13 +43,22 @@ import { LiveFleetMap } from './LiveFleetMap';
 interface RidersTabProps {
   riders: RiderRecord[];
   orders: Order[];
+  deliveryZones?: DeliveryZone[];
   onNotify: (msg: string) => void;
 }
 
-export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
+export function RidersTab({
+  riders,
+  orders,
+  deliveryZones = [],
+  onNotify,
+}: RidersTabProps) {
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
+  const [newRiderActive, setNewRiderActive] = useState(true);
+  const [assignedZoneId, setAssignedZoneId] = useState('');
+  const [updatingZoneRiderId, setUpdatingZoneRiderId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -128,6 +138,13 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
       return;
     }
 
+    const selectedZone =
+      deliveryZones.find((z) => z.id === assignedZoneId) ?? null;
+    if (deliveryZones.length > 0 && !selectedZone) {
+      setFormError('Select a fixed Assigned Zone for this rider.');
+      return;
+    }
+
     setSaving(true);
     try {
       const id = getNextRiderId(riders);
@@ -136,8 +153,10 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
         name: trimmedName,
         mobile: digits,
         password: trimmedPassword,
-        isActive: true,
+        isActive: newRiderActive,
         isOnline: false,
+        assignedZoneId: selectedZone?.id ?? null,
+        assignedZoneName: selectedZone?.name ?? null,
         lastSelfie: null,
         dutyOnTime: null,
         createdAt: Date.now(),
@@ -146,13 +165,41 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
       setName('');
       setMobile('');
       setPassword('');
-      onNotify(`Added Rider ${trimmedName} with ID ${id}.`);
+      setNewRiderActive(true);
+      setAssignedZoneId('');
+      onNotify(
+        selectedZone
+          ? `Added Rider ${trimmedName} (${id}) locked to Zone: ${selectedZone.name}.`
+          : `Added Rider ${trimmedName} with ID ${id}.`
+      );
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Failed to create rider.'
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAssignRiderZone = async (rider: RiderRecord, nextZoneId: string) => {
+    const selectedZone = deliveryZones.find((z) => z.id === nextZoneId) ?? null;
+    setUpdatingZoneRiderId(rider.id);
+    try {
+      await ownerPatchRider(rider.id, {
+        assignedZoneId: selectedZone?.id ?? null,
+        assignedZoneName: selectedZone?.name ?? null,
+      });
+      onNotify(
+        selectedZone
+          ? `Locked Rider ${rider.name} (${rider.id}) to Zone: ${selectedZone.name}.`
+          : `Cleared assigned zone for Rider ${rider.name} (${rider.id}).`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to update rider zone.'
+      );
+    } finally {
+      setUpdatingZoneRiderId(null);
     }
   };
 
@@ -196,23 +243,27 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
         onFocusRider={setFocusedRiderId}
       />
 
-      {/* Add New Rider Form */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5">
+      {/* Manage Riders — Register Rider with Fixed Assigned Zone */}
+      <div
+        data-testid="owner-manage-riders-section"
+        className="bg-white rounded-2xl border border-slate-200 p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-900">
-              Add Delivery Rider
+              Manage Riders — Add Delivery Rider
             </h2>
             <p className="text-xs text-slate-500">
               Next auto-assigned Rider ID:{' '}
-              <strong className="font-mono text-blue-700">{nextId}</strong>
+              <strong className="font-mono text-blue-700">{nextId}</strong> · Each rider
+              is strictly locked to their Assigned Zone.
             </p>
           </div>
         </div>
 
         <form
           onSubmit={handleAddRider}
-          className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
         >
           <div>
             <label
@@ -223,6 +274,7 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
             </label>
             <input
               id="new-rider-name"
+              data-testid="new-rider-name-input"
               type="text"
               required
               value={name}
@@ -237,10 +289,11 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
               htmlFor="new-rider-mobile"
               className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              10-Digit Mobile
+              Phone Number (10 Digits)
             </label>
             <input
               id="new-rider-mobile"
+              data-testid="new-rider-mobile-input"
               type="tel"
               inputMode="numeric"
               maxLength={10}
@@ -263,6 +316,7 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
             </label>
             <input
               id="new-rider-password"
+              data-testid="new-rider-password-input"
               type="text"
               required
               value={password}
@@ -272,9 +326,57 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
             />
           </div>
 
+          <div>
+            <label
+              htmlFor="new-rider-zone"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Assigned Zone
+            </label>
+            <select
+              id="new-rider-zone"
+              data-testid="new-rider-zone-select"
+              required={deliveryZones.length > 0}
+              value={assignedZoneId}
+              onChange={(e) => setAssignedZoneId(e.target.value)}
+              className="w-full min-h-[44px] pl-3 pr-8 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:border-blue-700"
+            >
+              <option value="">
+                {deliveryZones.length === 0
+                  ? 'Create a Delivery Zone first'
+                  : 'Select Assigned Zone…'}
+              </option>
+              {deliveryZones.map((zone) => (
+                <option key={zone.id} value={zone.id}>
+                  {zone.name} ({zone.radiusKm} km{zone.isActive ? '' : ' · Inactive'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="new-rider-status"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Status
+            </label>
+            <select
+              id="new-rider-status"
+              data-testid="new-rider-status-select"
+              value={newRiderActive ? 'active' : 'inactive'}
+              onChange={(e) => setNewRiderActive(e.target.value === 'active')}
+              className="w-full min-h-[44px] pl-3 pr-8 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:border-blue-700"
+            >
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+
           <button
             type="submit"
             disabled={saving}
+            data-testid="add-rider-submit-btn"
             className="min-h-[44px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
@@ -381,6 +483,41 @@ export function RidersTab({ riders, orders, onNotify }: RidersTabProps) {
                             : 'Waiting for rider GPS…'}
                         </p>
                       )}
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span
+                          data-testid={`owner-rider-zone-badge-${rider.id}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-extrabold border ${
+                            rider.assignedZoneName
+                              ? 'bg-blue-50 border-blue-200 text-blue-900'
+                              : 'bg-amber-50 border-amber-300 text-amber-900'
+                          }`}
+                        >
+                          <Radar className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            Assigned Zone: {rider.assignedZoneName || 'Unassigned'}
+                          </span>
+                        </span>
+
+                        {deliveryZones.length > 0 && (
+                          <select
+                            aria-label={`Change assigned zone for ${rider.name}`}
+                            data-testid={`owner-rider-zone-select-${rider.id}`}
+                            disabled={updatingZoneRiderId === rider.id}
+                            value={rider.assignedZoneId ?? ''}
+                            onChange={(e) =>
+                              void handleAssignRiderZone(rider, e.target.value)
+                            }
+                            className="min-h-[30px] pl-2 pr-6 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-blue-700 disabled:opacity-60"
+                          >
+                            <option value="">Change Zone…</option>
+                            {deliveryZones.map((zone) => (
+                              <option key={zone.id} value={zone.id}>
+                                {zone.name} ({zone.radiusKm} km)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
                     </div>
                   </div>
 

@@ -7,6 +7,64 @@ import { normalizeOrderStatus } from './domain';
 import { isUpiOrder } from './payment';
 
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+export const FORTY_FIVE_DAYS_MS = 45 * 24 * 60 * 60 * 1000;
+
+/**
+ * Returns true ONLY for terminal Delivered or Cancelled (including legacy Rejected)
+ * order statuses. Active, pending, assigned, accepted, reached_pickup, and
+ * out_for_delivery orders always return false.
+ */
+export function isOldOrderCleanableStatus(status?: string | null): boolean {
+  const raw = (status ?? '').trim().toLowerCase();
+  return (
+    raw === 'delivered' ||
+    raw === 'cancelled' ||
+    raw === 'canceled' ||
+    raw === 'rejected'
+  );
+}
+
+/**
+ * Resolves the most accurate completion/activity timestamp in milliseconds for age checks.
+ * Returns null if no valid positive timestamp is present (so the order is never deleted).
+ */
+export function resolveOrderAgeTimestamp(
+  order: Partial<Order> & { timestamp?: number | null }
+): number | null {
+  const candidates = [
+    order.deliveredAt,
+    order.updatedAt,
+    order.createdAt,
+    order.timestamp,
+  ];
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Selects ONLY orders whose status is Delivered or Cancelled (including Rejected)
+ * AND whose timestamp is strictly older than 45 days.
+ * Keeps all orders from the last 45 days and all active/pending orders completely safe.
+ */
+export function selectOldOrdersFor45DayCleanup<
+  T extends Partial<Order> & { id: string; timestamp?: number | null }
+>(
+  orders: T[],
+  nowMs: number = Date.now(),
+  maxAgeMs: number = FORTY_FIVE_DAYS_MS
+): T[] {
+  const cutoff = nowMs - maxAgeMs;
+  return orders.filter((order) => {
+    if (!order || !isOldOrderCleanableStatus(order.status)) return false;
+    const ts = resolveOrderAgeTimestamp(order);
+    if (ts === null) return false;
+    return ts < cutoff;
+  });
+}
 
 /**
  * Selects ONLY completed orders (delivered or rejected) that are at least 7 days old.

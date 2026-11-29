@@ -88,3 +88,48 @@ test('buildWeeklyArchiveRecord preserves financial & UTR summary without any cus
   assert.equal(serialized.includes('Private Road'), false);
   assert.equal(serialized.includes('123456789012'), true);
 });
+
+test('selectOldOrdersFor45DayCleanup deletes ONLY Delivered/Cancelled orders strictly older than 45 days', async () => {
+  const {
+    FORTY_FIVE_DAYS_MS,
+    isOldOrderCleanableStatus,
+    selectOldOrdersFor45DayCleanup,
+  } = await import('./weeklyArchive');
+
+  const now = 1_720_000_000_000;
+  const fiftyDaysAgo = now - 50 * 86_400_000;
+  const exactly45DaysAgo = now - FORTY_FIVE_DAYS_MS;
+  const tenDaysAgo = now - 10 * 86_400_000;
+
+  assert.equal(isOldOrderCleanableStatus('Delivered'), true);
+  assert.equal(isOldOrderCleanableStatus('delivered'), true);
+  assert.equal(isOldOrderCleanableStatus('Cancelled'), true);
+  assert.equal(isOldOrderCleanableStatus('cancelled'), true);
+  assert.equal(isOldOrderCleanableStatus('rejected'), true);
+  assert.equal(isOldOrderCleanableStatus('pending'), false);
+  assert.equal(isOldOrderCleanableStatus('assigned'), false);
+  assert.equal(isOldOrderCleanableStatus('out_for_delivery'), false);
+
+  const orders: Order[] = [
+    makeOrder({ id: 'DD-OLD-DEL', status: 'Delivered' as Order['status'], deliveredAt: fiftyDaysAgo }),
+    makeOrder({ id: 'DD-OLD-CAN', status: 'Cancelled' as Order['status'], updatedAt: fiftyDaysAgo, deliveredAt: null }),
+    makeOrder({ id: 'DD-OLD-REJ', status: 'rejected', updatedAt: fiftyDaysAgo, deliveredAt: null }),
+    // Exactly 45 days old -> NOT older than 45 days -> keep safe
+    makeOrder({ id: 'DD-EXACT-45D', status: 'Delivered' as Order['status'], deliveredAt: exactly45DaysAgo }),
+    // Recent Delivered/Cancelled (10 days ago) -> keep safe
+    makeOrder({ id: 'DD-RECENT-DEL', status: 'Delivered' as Order['status'], deliveredAt: tenDaysAgo }),
+    makeOrder({ id: 'DD-RECENT-CAN', status: 'Cancelled' as Order['status'], updatedAt: tenDaysAgo, deliveredAt: null }),
+    // Old Active/Pending orders (50 days ago) -> MUST stay completely safe
+    makeOrder({ id: 'DD-OLD-PEND', status: 'pending', createdAt: fiftyDaysAgo, updatedAt: fiftyDaysAgo, deliveredAt: null }),
+    makeOrder({ id: 'DD-OLD-OFD', status: 'out_for_delivery', createdAt: fiftyDaysAgo, updatedAt: fiftyDaysAgo, deliveredAt: null }),
+    // Missing timestamp -> never delete
+    makeOrder({ id: 'DD-NO-TS', status: 'Delivered' as Order['status'], createdAt: 0, updatedAt: 0, deliveredAt: null }),
+  ];
+
+  const eligible = selectOldOrdersFor45DayCleanup(orders, now);
+  assert.deepEqual(
+    eligible.map((o) => o.id),
+    ['DD-OLD-DEL', 'DD-OLD-CAN', 'DD-OLD-REJ']
+  );
+});
+

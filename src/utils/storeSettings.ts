@@ -1,10 +1,12 @@
 import type {
+  DeliveryZone,
   FloorLevel,
   Order,
   RiderRecord,
   StoreSettings,
 } from '../types';
 import { isActiveOrderStatus } from './domain';
+import { checkRiderGeoFence, doesOrderMatchRiderZone } from './zones';
 import {
   DEFAULT_CONGRATS_POPUP_SECONDS,
   DEFAULT_MIN_ORDER_AMOUNT,
@@ -312,9 +314,24 @@ export function formatFloorLiftSummary(
  */
 export function pickBestOnlineRiderForAutoAssign(
   riders: RiderRecord[],
-  orders: Order[]
+  orders: Order[],
+  targetZone?: Pick<Order, 'deliveryZoneId' | 'deliveryZoneName'> | null,
+  deliveryZones?: DeliveryZone[]
 ): RiderRecord | null {
-  const eligible = riders.filter((r) => r.isActive !== false && r.isOnline === true);
+  const hasTargetZone = Boolean(
+    targetZone?.deliveryZoneId || targetZone?.deliveryZoneName
+  );
+  const eligible = riders.filter((r) => {
+    if (r.isActive === false || r.isOnline !== true) return false;
+    if (hasTargetZone && targetZone) {
+      if (!doesOrderMatchRiderZone(targetZone, r)) return false;
+    }
+    if (deliveryZones && deliveryZones.length > 0 && r.liveLocation) {
+      const fence = checkRiderGeoFence(r.liveLocation, r, deliveryZones);
+      if (fence.outsideZone) return false;
+    }
+    return true;
+  });
   if (eligible.length === 0) return null;
 
   const activeCountByRider = new Map<string, number>();

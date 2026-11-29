@@ -3,6 +3,7 @@ import type {
   BulkBookingStatus,
   CustomerRecord,
   DailyOrderCounterState,
+  DeliveryZone,
   Order,
   OwnerAuthConfig,
   Product,
@@ -19,7 +20,12 @@ import {
   normalizeStoreSettings,
 } from '../utils/storeSettings';
 import {
+  createDefaultTolichowkiZone,
+  normalizeDeliveryZonesMap,
+} from '../utils/zones';
+import {
   buildWeeklyArchiveRecord,
+  selectOldOrdersFor45DayCleanup,
   selectOrdersEligibleForAutoArchive,
 } from '../utils/weeklyArchive';
 import { getRiderCompletedOrders } from '../utils/riderStats';
@@ -893,4 +899,124 @@ export async function runAutoWeeklyArchiveIfNeeded(
     archiveId: archive.id,
   };
 }
+
+/**
+ * Owner-only manual operation: fetches live /orders from Firebase Realtime Database
+ * and deletes ONLY orders whose status is Delivered or Cancelled (including Rejected)
+ * AND whose timestamp is strictly older than 45 days.
+ * Keeps all orders from the last 45 days and all active/pending orders completely safe.
+ */
+export async function cleanOldOrdersOlderThan45Days(
+  nowMs: number = Date.now()
+): Promise<{ deletedOrders: number; checkedOrders: number }> {
+  assertOwnerAuthenticated('cleaning old orders (45+ days)');
+  const rawOrdersMap = await dbGet<Record<string, Order & { timestamp?: number }>>('orders');
+  if (!rawOrdersMap || typeof rawOrdersMap !== 'object') {
+    return { deletedOrders: 0, checkedOrders: 0 };
+  }
+
+  const entries = Object.entries(rawOrdersMap)
+    .filter(([, value]) => Boolean(value && typeof value === 'object'))
+    .map(([firebaseKey, value]) => ({
+      ...value,
+      id: value.id || firebaseKey,
+      _firebaseKey: firebaseKey,
+    }));
+
+  const eligible = selectOldOrdersFor45DayCleanup(entries, nowMs);
+  if (eligible.length === 0) {
+    return { deletedOrders: 0, checkedOrders: entries.length };
+  }
+
+  const deleteTasks: Promise<void>[] = [];
+  for (const item of eligible) {
+    const safeKey = sanitizeFirebaseKey(item._firebaseKey || item.id);
+    if (safeKey) {
+      deleteTasks.push(dbDelete(`orders/${safeKey}`));
+    }
+  }
+
+  await Promise.all(deleteTasks);
+
+  return {
+    deletedOrders: deleteTasks.length,
+    checkedOrders: entries.length,
+  };
+}
+
+export const DELIVERY_ZONES_DB_PATH = 'settings/deliveryZones';
+
+/**
+ * Fetches all configured Delivery Zones from Firebase RTDB (/settings/deliveryZones).
+ */
+export async function getDeliveryZones(): Promise<DeliveryZone[]> {
+  const raw = await dbGet<Record<string, Partial<DeliveryZone>>>(
+    DELIVERY_ZONES_DB_PATH
+  );
+  return normalizeDeliveryZonesMap(raw);
+}
+
+/**
+ * Seeds a default active Tolichowki delivery zone once when /settings/deliveryZones has never been initialized.
+ * Never re-seeds if the Owner later deletes zones manually.
+ */
+export async function ensureDeliveryZonesSeeded(
+  fallbackSettings?: Pick<StoreSettings, 'storeLat' | 'storeLng' | 'deliveryRadiusKm'>
+): Promise<DeliveryZone[]> {
+  try {
+    const existingRaw = await dbGet<Record<string, Partial<DeliveryZone>>>(
+      DELIVERY_ZONES_DB_PATH
+    );
+    const existing = normalizeDeliveryZonesMap(existingRaw);
+    if (existing.length > 0) {
+      return existing;
+    }
+
+    const alreadySeeded = await dbGet<boolean>('settings/deliveryZonesSeeded');
+    if (alreadySeeded === true) {
+      return [];
+    }
+
+    const defaultZone = createDefaultTolichowkiZone(
+      fallbackSettings?.storeLat,
+      fallbackSettings?.storeLng,
+      fallbackSettings?.deliveryRadiusKm
+    );
+    await dbSet(`${DELIVERY_ZONES_DB_PATH}/${defaultZone.id}`, defaultZone);
+    await dbSet('settings/deliveryZonesSeeded', true).catch(() => {});
+    return [defaultZone];
+  } catch {
+    return [];
+  }
+}
+
+export async function ownerSaveDeliveryZone(zone: DeliveryZone): Promise<void> {
+  assertOwnerAuthenticated('creating a delivery zone');
+  const safeId = sanitizeFirebaseKey(zone.id);
+  if (!safeId) throw new Error('Invalid delivery zone ID.');
+  await dbSet(`${DELIVERY_ZONES_DB_PATH}/${safeId}`, { ...zone, id: safeId });
+  await dbSet('settings/deliveryZonesSeeded', true).catch(() => {});
+}
+
+export async function ownerPatchDeliveryZone(
+  zoneId: string,
+  partial: Partial<DeliveryZone>
+): Promise<void> {
+  assertOwnerAuthenticated('updating a delivery zone');
+  const safeId = sanitizeFirebaseKey(zoneId);
+  if (!safeId) throw new Error('Invalid delivery zone ID.');
+  await dbPatch(`${DELIVERY_ZONES_DB_PATH}/${safeId}`, {
+    ...partial,
+    updatedAt: Date.now(),
+  } as Record<string, unknown>);
+}
+
+export async function ownerDeleteDeliveryZone(zoneId: string): Promise<void> {
+  assertOwnerAuthenticated('deleting a delivery zone');
+  const safeId = sanitizeFirebaseKey(zoneId);
+  if (!safeId) throw new Error('Invalid delivery zone ID.');
+  await dbDelete(`${DELIVERY_ZONES_DB_PATH}/${safeId}`);
+}
+
+
 

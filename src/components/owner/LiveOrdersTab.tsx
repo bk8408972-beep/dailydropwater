@@ -60,6 +60,7 @@ interface LiveOrdersTabProps {
   riders: RiderRecord[];
   completedCleanupCount: number;
   onOpenWeeklyCleanup: () => void;
+  onOpenCleanOldOrders45d: () => void;
   onOpenMapModal: (target: MapModalTarget) => void;
   onNotify: (msg: string) => void;
 }
@@ -70,6 +71,7 @@ export function LiveOrdersTab({
   riders,
   completedCleanupCount,
   onOpenWeeklyCleanup,
+  onOpenCleanOldOrders45d,
   onOpenMapModal,
   onNotify,
 }: LiveOrdersTabProps) {
@@ -249,6 +251,16 @@ export function LiveOrdersTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            data-testid="owner-clean-old-orders-45d-btn"
+            onClick={onOpenCleanOldOrders45d}
+            className="min-h-[40px] px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span>Clean Old Orders (45+ Days)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenWeeklyCleanup}
             className="min-h-[40px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
           >
@@ -345,6 +357,14 @@ export function LiveOrdersTab({
                         >
                           {formatOrderIdLabel(order)}
                         </span>
+                        {order.deliveryZoneName && (
+                          <span
+                            data-testid={`owner-order-zone-${order.id}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
+                          >
+                            Zone: {order.deliveryZoneName}
+                          </span>
+                        )}
                         <span>
                           · {formatTimestamp(order.createdAt)} ·{' '}
                           {order.serviceMode === 'events'
@@ -772,6 +792,7 @@ export function LiveOrdersTab({
                             {onlineRiders.map((r) => (
                               <option key={r.id} value={r.id}>
                                 {r.name} ({r.id})
+                                {r.assignedZoneName ? ` · ${r.assignedZoneName}` : ''}
                                 {r.id === order.lastTimedOutRiderId
                                   ? ' · Timed Out'
                                   : r.id === order.assignedRiderId
@@ -832,7 +853,8 @@ export function LiveOrdersTab({
                             )}
                           {onlineRiders.map((r) => (
                             <option key={r.id} value={r.id}>
-                              {r.name} ({r.id}) · Duty ON
+                              {r.name} ({r.id})
+                              {r.assignedZoneName ? ` · ${r.assignedZoneName}` : ''} · Duty ON
                             </option>
                           ))}
                         </select>

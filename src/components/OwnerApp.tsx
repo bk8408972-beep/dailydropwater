@@ -12,6 +12,7 @@ import {
   Package,
   Play,
   Power,
+  Radar,
   RotateCcw,
   SlidersHorizontal,
   Square,
@@ -26,17 +27,20 @@ import {
 import type {
   BulkBookingRequest,
   CustomerRecord,
+  DeliveryZone,
   Order,
   Product,
   RiderRecord,
   StoreSettings,
 } from '../types';
 import {
+  cleanOldOrdersOlderThan45Days,
   clearCompletedOrdersAndCustomerData,
+  DELIVERY_ZONES_DB_PATH,
+  ensureDeliveryZonesSeeded,
   ensureProductsSeeded,
   ensureStoreSettingsSeeded,
   ownerPatchOrder,
-  runAutoWeeklyArchiveIfNeeded,
   subscribePath,
   updateOwnerPassword,
   updateStoreSettings,
@@ -85,17 +89,19 @@ import { NetworkStatusBanner } from './NetworkStatusBanner';
 import { RoleInstallBanner } from './RoleInstallBanner';
 import { useAndroidBackGuard } from '../hooks/useAndroidBackGuard';
 import { LiveOrdersTab } from './owner/LiveOrdersTab';
+import { DeliveryZonesSection } from './owner/DeliveryZonesSection';
 import { RidersTab } from './owner/RidersTab';
 import { StockTab } from './owner/StockTab';
 import { SalesCustomersTab } from './owner/SalesCustomersTab';
 import { StoreFeesTab } from './owner/StoreFeesTab';
+import { normalizeDeliveryZonesMap } from '../utils/zones';
 import {
   clearOwnerSession,
   loadOwnerSession,
   saveOwnerSession,
 } from '../utils/sessionStorage';
 
-type OwnerTab = 'orders' | 'riders' | 'stock' | 'sales' | 'store';
+type OwnerTab = 'orders' | 'zones' | 'riders' | 'stock' | 'sales' | 'store';
 
 export function OwnerApp() {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
@@ -138,6 +144,7 @@ export function OwnerApp() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [bulkBookings, setBulkBookings] = useState<BulkBookingRequest[]>([]);
   const [riders, setRiders] = useState<RiderRecord[]>([]);
+  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(
@@ -146,7 +153,6 @@ export function OwnerApp() {
   const [togglingQuickKey, setTogglingQuickKey] = useState<'isOpen' | 'autoAssign' | null>(null);
   const autoAssignedOrderIdsRef = useRef<Set<string>>(new Set());
   const noOnlineRiderNotifiedRef = useRef<Set<string>>(new Set());
-  const autoArchiveCheckedRef = useRef(false);
 
   // Settings modal (Custom Ringtone + Change Owner Password + Weekly Data Cleanup)
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -158,6 +164,10 @@ export function OwnerApp() {
   // Weekly Completed Orders & Customer Data Cleanup confirmation popup
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
+
+  // Manual 45+ Days Old Orders Cleanup confirmation popup
+  const [cleanOld45ModalOpen, setCleanOld45ModalOpen] = useState(false);
+  const [cleaningOld45, setCleaningOld45] = useState(false);
 
   // Track PENDING order IDs so ANY pending order loops loudly every 2s until Accepted/Rejected
   const initialOrdersLoadedRef = useRef(false);
@@ -238,7 +248,17 @@ export function OwnerApp() {
     let active = true;
 
     void ensureProductsSeeded();
-    void ensureStoreSettingsSeeded();
+    void ensureStoreSettingsSeeded().then((seededSettings) =>
+      ensureDeliveryZonesSeeded(seededSettings)
+    );
+
+    const unsubDeliveryZones = subscribePath<Record<string, DeliveryZone>>(
+      DELIVERY_ZONES_DB_PATH,
+      (data) => {
+        if (!active) return;
+        setDeliveryZones(normalizeDeliveryZonesMap(data));
+      }
+    );
 
     const unsubStoreSettings = subscribePath<Partial<StoreSettings>>(
       'storeSettings',
@@ -384,6 +404,7 @@ export function OwnerApp() {
       active = false;
       initialOrdersLoadedRef.current = false;
       stopOrderAlertLoop();
+      unsubDeliveryZones();
       unsubStoreSettings();
       unsubOrders();
       unsubRiders();
@@ -393,25 +414,9 @@ export function OwnerApp() {
     };
   }, [authenticated]);
 
-  // Automatic 7-day weekly history maintenance (archives financial totals before cleaning >7d completed orders)
-  useEffect(() => {
-    if (!authenticated || autoArchiveCheckedRef.current) return;
-    if (orders.length === 0) return;
-    autoArchiveCheckedRef.current = true;
-    void runAutoWeeklyArchiveIfNeeded(orders, customers)
-      .then((res) => {
-        if (res.archivedOrders > 0) {
-          setToast(
-            `Automatic 7-day privacy cleanup archived ${res.archivedOrders} completed ${
-              res.archivedOrders === 1 ? 'order' : 'orders'
-            } (backup ${res.archiveId}) while keeping all active orders safe.`
-          );
-        }
-      })
-      .catch(() => {
-        autoArchiveCheckedRef.current = false;
-      });
-  }, [authenticated, orders, customers]);
+  // Note: No automatic background order deletion runs on app open.
+  // Old Delivered/Cancelled orders (45+ days) are deleted ONLY when the Owner
+  // manually clicks "Clean Old Orders (45+ Days)" and confirms.
 
   // Safety Auto-Assign Online Rider watcher: if Auto-Assign is ON and an unassigned pending
   // order arrives (e.g. placed when no rider was online or via another client), auto-assign
@@ -431,13 +436,23 @@ export function OwnerApp() {
     for (const order of pendingUnassigned) {
       if (autoAssignedOrderIdsRef.current.has(order.id)) continue;
 
-      const bestRider = pickBestOnlineRiderForAutoAssign(riders, workingOrders);
+      const bestRider = pickBestOnlineRiderForAutoAssign(
+        riders,
+        workingOrders,
+        {
+          deliveryZoneId: order.deliveryZoneId ?? null,
+          deliveryZoneName: order.deliveryZoneName ?? null,
+        },
+        deliveryZones
+      );
       const orderLabel = formatOrderIdLabel(order);
       if (!bestRider) {
         if (!noOnlineRiderNotifiedRef.current.has(order.id)) {
           noOnlineRiderNotifiedRef.current.add(order.id);
           setToast(
-            `New ${orderLabel} arrived — no Duty-ON riders online! Please assign manually.`
+            order.deliveryZoneName
+              ? `New ${orderLabel} (${order.deliveryZoneName}) arrived — no Duty-ON riders available in ${order.deliveryZoneName}! Please assign manually.`
+              : `New ${orderLabel} arrived — no Duty-ON riders online! Please assign manually.`
           );
         }
         continue;
@@ -472,7 +487,7 @@ export function OwnerApp() {
           autoAssignedOrderIdsRef.current.delete(order.id);
         });
     }
-  }, [authenticated, storeSettings.autoAssign, orders, riders]);
+  }, [authenticated, storeSettings.autoAssign, orders, riders, deliveryZones]);
 
   const handleQuickToggleSetting = async (key: 'isOpen' | 'autoAssign') => {
     setTogglingQuickKey(key);
@@ -636,10 +651,14 @@ export function OwnerApp() {
   // Prevent accidental app exit on Android hardware/gesture Back button
   const { exitPromptVisible } = useAndroidBackGuard({
     scope: 'owner',
-    hasOpenOverlay: Boolean(mapModalTarget || cleanupModalOpen || settingsOpen),
+    hasOpenOverlay: Boolean(
+      mapModalTarget || cleanupModalOpen || cleanOld45ModalOpen || settingsOpen
+    ),
     onCloseOverlay: () => {
       if (mapModalTarget) {
         setMapModalTarget(null);
+      } else if (cleanOld45ModalOpen) {
+        setCleanOld45ModalOpen(false);
       } else if (cleanupModalOpen) {
         setCleanupModalOpen(false);
       } else if (settingsOpen) {
@@ -649,6 +668,33 @@ export function OwnerApp() {
     isOnSubView: authenticated && activeTab !== 'orders',
     onReturnHome: () => setActiveTab('orders'),
   });
+
+  const handleConfirmCleanOldOrders45Days = async () => {
+    setCleaningOld45(true);
+    try {
+      const result = await cleanOldOrdersOlderThan45Days();
+      setCleanOld45ModalOpen(false);
+      if (result.deletedOrders === 0) {
+        setToast(
+          '0 old orders deleted — no Delivered or Cancelled orders older than 45 days were found. All recent and active orders are safe.'
+        );
+      } else {
+        setToast(
+          `Deleted ${result.deletedOrders} old ${
+            result.deletedOrders === 1 ? 'order' : 'orders'
+          } (Delivered/Cancelled, older than 45 days). All orders from the last 45 days and active/pending orders remain safe.`
+        );
+      }
+    } catch (err) {
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to clean old orders. Please check connection and retry.'
+      );
+    } finally {
+      setCleaningOld45(false);
+    }
+  };
 
   const handleConfirmWeeklyCleanup = async () => {
     setCleaningUp(true);
@@ -768,7 +814,13 @@ export function OwnerApp() {
         pendingCount +
         bulkBookings.filter((b) => b.status === 'pending').length,
     },
-    { key: 'riders', label: 'Riders & Duty', icon: Bike },
+    {
+      key: 'zones',
+      label: 'Delivery Zones',
+      icon: Radar,
+      badge: deliveryZones.filter((z) => z.isActive).length,
+    },
+    { key: 'riders', label: 'Manage Riders', icon: Bike },
     { key: 'stock', label: 'Stock & Prices', icon: Package },
     { key: 'sales', label: 'Sales & Customers', icon: BarChart3 },
     { key: 'store', label: 'Store & Fees', icon: SlidersHorizontal },
@@ -1066,7 +1118,15 @@ export function OwnerApp() {
             riders={riders}
             completedCleanupCount={completedOrdersForCleanup.length}
             onOpenWeeklyCleanup={() => setCleanupModalOpen(true)}
+            onOpenCleanOldOrders45d={() => setCleanOld45ModalOpen(true)}
             onOpenMapModal={setMapModalTarget}
+            onNotify={handleTabNotify}
+          />
+        )}
+        {activeTab === 'zones' && (
+          <DeliveryZonesSection
+            zones={deliveryZones}
+            riders={riders}
             onNotify={handleTabNotify}
           />
         )}
@@ -1074,6 +1134,7 @@ export function OwnerApp() {
           <RidersTab
             riders={riders}
             orders={orders}
+            deliveryZones={deliveryZones}
             onNotify={handleTabNotify}
           />
         )}
@@ -1362,6 +1423,78 @@ export function OwnerApp() {
                 >
                   <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{cleaningUp ? 'Deleting…' : 'Confirm Delete'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Clean Old Orders (45+ Days) Confirmation Popup */}
+      {cleanOld45ModalOpen && (
+        <div
+          data-testid="clean-old-orders-45d-modal"
+          className="fixed inset-0 z-60 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clean-old-45d-title"
+        >
+          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl max-h-[92vh] overflow-y-auto scroll-touch shadow-xl pb-safe">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2
+                id="clean-old-45d-title"
+                className="font-display text-lg font-bold text-slate-900"
+              >
+                Clean Old Orders (45+ Days)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCleanOld45ModalOpen(false)}
+                disabled={cleaningOld45}
+                aria-label="Close old orders cleanup confirmation"
+                className="min-w-[44px] min-h-[44px] rounded-xl hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 text-sm text-amber-950 space-y-1.5">
+                <p className="font-bold">
+                  Delete all Delivered/Cancelled orders older than 45 days?
+                </p>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  This will check Firebase Realtime Database and permanently delete ONLY
+                  orders marked <strong>Delivered</strong> or <strong>Cancelled</strong>{' '}
+                  whose timestamp is older than 45 days.
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-900 font-medium leading-relaxed">
+                <strong>Safe &amp; Untouched:</strong> All orders from the last 45 days,
+                all active/pending orders, product stock, riders, and store settings will
+                remain completely safe.
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="cancel-clean-old-orders-45d-btn"
+                  disabled={cleaningOld45}
+                  onClick={() => setCleanOld45ModalOpen(false)}
+                  className="min-h-[46px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm cursor-pointer disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-clean-old-orders-45d-btn"
+                  disabled={cleaningOld45}
+                  onClick={() => void handleConfirmCleanOldOrders45Days()}
+                  className="min-h-[46px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{cleaningOld45 ? 'Deleting…' : 'Confirm Delete'}</span>
                 </button>
               </div>
             </div>

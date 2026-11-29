@@ -1,4 +1,5 @@
 import type {
+  DeliveryZone,
   FloorLevel,
   GeoPoint,
   Order,
@@ -19,6 +20,7 @@ import { checkDeliveryRadius, isValidGeoPoint } from './geo';
 import { loadOwnerSession } from './sessionStorage';
 import { resolveProductPricing } from './discounts';
 import { checkMinimumOrderAmount } from './customerFeatures';
+import { evaluateCustomerAgainstZones } from './zones';
 import type { RiderRecord } from '../types';
 
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g;
@@ -133,6 +135,7 @@ export interface CanonicalOrderBuildParams {
   expectedClientTotal?: number;
   riders?: RiderRecord[];
   existingOrders?: Order[];
+  deliveryZones?: DeliveryZone[];
   nowMs?: number;
   dailySequence?: {
     orderNumber: number;
@@ -233,7 +236,31 @@ export function validateAndBuildCanonicalOrder(
       }
     : null;
 
-  if (storeSettings.radiusEnabled) {
+  const hasConfiguredZones =
+    Array.isArray(params.deliveryZones) && params.deliveryZones.length > 0;
+  let matchedDeliveryZoneId: string | null = null;
+  let matchedDeliveryZoneName: string | null = null;
+
+  if (hasConfiguredZones) {
+    if (!validGps) {
+      return {
+        ok: false,
+        error:
+          'GPS location or map pin is required to verify you are within our active service zones.',
+        field: 'location',
+      };
+    }
+    const zoneCheck = evaluateCustomerAgainstZones(validGps, params.deliveryZones!);
+    if (zoneCheck.blocked || !zoneCheck.matchedZone) {
+      return {
+        ok: false,
+        error: zoneCheck.modalMessage,
+        field: 'location',
+      };
+    }
+    matchedDeliveryZoneId = zoneCheck.matchedZoneId;
+    matchedDeliveryZoneName = zoneCheck.matchedZoneName;
+  } else if (storeSettings.radiusEnabled) {
     if (!validGps) {
       return {
         ok: false,
@@ -390,7 +417,14 @@ export function validateAndBuildCanonicalOrder(
   if (storeSettings.autoAssign && params.riders && params.existingOrders) {
     autoAssignedRider = pickBestOnlineRiderForAutoAssign(
       params.riders,
-      params.existingOrders
+      params.existingOrders,
+      matchedDeliveryZoneId || matchedDeliveryZoneName
+        ? {
+            deliveryZoneId: matchedDeliveryZoneId,
+            deliveryZoneName: matchedDeliveryZoneName,
+          }
+        : null,
+      params.deliveryZones
     );
   }
 
@@ -407,6 +441,8 @@ export function validateAndBuildCanonicalOrder(
     customerLat: validGps ? validGps.lat : null,
     customerLng: validGps ? validGps.lng : null,
     customerLocation: validGps,
+    deliveryZoneId: matchedDeliveryZoneId,
+    deliveryZoneName: matchedDeliveryZoneName,
     gpsStatus: validGps ? 'captured' : 'address_only',
     floorLevel: params.floorLevel,
     hasLift: params.hasLift,

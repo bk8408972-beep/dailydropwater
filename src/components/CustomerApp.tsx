@@ -31,6 +31,7 @@ import {
 import type {
   CustomerProfile,
   CustomerRecord,
+  DeliveryZone,
   FloorLevel,
   GeoPoint,
   Order,
@@ -44,8 +45,11 @@ import type {
 import {
   allocateNextDailyOrderNumber,
   dbGet,
+  DELIVERY_ZONES_DB_PATH,
   deleteCustomerProfileData,
+  ensureDeliveryZonesSeeded,
   ensureProductsSeeded,
+  getDeliveryZones,
   getStoreSettings,
   placeCustomerOrder,
   sanitizeFirebaseKey,
@@ -78,9 +82,16 @@ import {
 } from '../utils/storeSettings';
 import {
   checkDeliveryRadius,
+  formatDistanceKm,
   isValidGeoPoint,
   type DeliveryRadiusCheck,
 } from '../utils/geo';
+import {
+  evaluateCustomerAgainstZones,
+  normalizeDeliveryZonesMap,
+  OUTSIDE_ACTIVE_ZONES_MESSAGE,
+  type MultiZoneCheckResult,
+} from '../utils/zones';
 import {
   buildPhoneCallUrl,
   buildTrackRiderMapUrl,
@@ -141,6 +152,7 @@ import { DiscountCelebrationOverlay } from './DiscountCelebrationOverlay';
 import { RepeatLastOrderCard } from './customer/RepeatLastOrderCard';
 import { PromoBanner } from './customer/PromoBanner';
 import { BulkBookingModal } from './customer/BulkBookingModal';
+import { MapPinPicker } from './customer/MapPinPicker';
 import {
   CustomerMenuPages,
   type CustomerMenuPage,
@@ -211,12 +223,18 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
   const [timeSlot, setTimeSlot] = useState<string>(EVENT_TIME_SLOTS[0]);
   const [eventNotes, setEventNotes] = useState('');
 
-  // Location verification & checkout GPS state
+  // Location verification & checkout GPS / multi-zone state
+  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [customerLocation, setCustomerLocation] = useState<GeoPoint | null>(null);
-  const [outsideRadiusModal, setOutsideRadiusModal] =
-    useState<DeliveryRadiusCheck | null>(null);
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
+  const [outsideRadiusModal, setOutsideRadiusModal] = useState<{
+    modalMessage: string;
+    maxRadiusKm: number | null;
+    formattedDistance: string | null;
+    nearestZoneName: string | null;
+  } | null>(null);
 
   // Saved Customer Profile & Three-Dots Menu state
   const initialCustomerProfile = useMemo(() => loadCustomerProfile(), []);
@@ -387,7 +405,17 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       'storeSettings',
       (data) => {
         if (!mounted) return;
-        setStoreSettings(normalizeStoreSettings(data));
+        const normalized = normalizeStoreSettings(data);
+        setStoreSettings(normalized);
+        void ensureDeliveryZonesSeeded(normalized);
+      }
+    );
+
+    const unsubDeliveryZones = subscribePath<Record<string, DeliveryZone>>(
+      DELIVERY_ZONES_DB_PATH,
+      (data) => {
+        if (!mounted) return;
+        setDeliveryZones(normalizeDeliveryZonesMap(data));
       }
     );
 
@@ -436,6 +464,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     return () => {
       mounted = false;
       unsubStoreSettings();
+      unsubDeliveryZones();
       unsubProducts();
       unsubOrders();
       unsubRiders();
@@ -580,6 +609,89 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       });
   };
 
+  const evaluateLocationForDelivery = (
+    coords: GeoPoint,
+    zones: DeliveryZone[],
+    settings: StoreSettings
+  ): {
+    blocked: boolean;
+    message: string;
+    matchedZone: DeliveryZone | null;
+    distanceKm: number | null;
+    maxRadiusKm: number | null;
+    nearestZoneName: string | null;
+  } => {
+    if (zones.length > 0) {
+      const zoneRes: MultiZoneCheckResult = evaluateCustomerAgainstZones(
+        coords,
+        zones
+      );
+      if (zoneRes.withinAnyActiveZone && zoneRes.matchedZone) {
+        return {
+          blocked: false,
+          message: '',
+          matchedZone: zoneRes.matchedZone,
+          distanceKm: zoneRes.distanceKm,
+          maxRadiusKm: zoneRes.matchedZone.radiusKm,
+          nearestZoneName: zoneRes.matchedZone.name,
+        };
+      }
+      return {
+        blocked: true,
+        message: zoneRes.modalMessage || OUTSIDE_ACTIVE_ZONES_MESSAGE,
+        matchedZone: null,
+        distanceKm: zoneRes.nearestZone ? zoneRes.distanceKm : null,
+        maxRadiusKm: zoneRes.nearestZone?.radiusKm ?? null,
+        nearestZoneName: zoneRes.nearestZone?.name ?? null,
+      };
+    }
+
+    const legacyCheck: DeliveryRadiusCheck = checkDeliveryRadius(
+      coords.lat,
+      coords.lng,
+      settings
+    );
+    return {
+      blocked: legacyCheck.blocked,
+      message: legacyCheck.modalMessage,
+      matchedZone: null,
+      distanceKm: legacyCheck.distanceKm,
+      maxRadiusKm: legacyCheck.maxRadiusKm,
+      nearestZoneName: null,
+    };
+  };
+
+  const applySelectedLocation = (coords: GeoPoint, showPopupIfOutside: boolean) => {
+    setCustomerLocation(coords);
+    resolveAreaFromCoords(coords);
+    const evalResult = evaluateLocationForDelivery(
+      coords,
+      deliveryZones,
+      storeSettings
+    );
+    if (evalResult.blocked) {
+      if (showPopupIfOutside) {
+        setOutsideRadiusModal({
+          modalMessage: evalResult.message,
+          maxRadiusKm: evalResult.maxRadiusKm,
+          formattedDistance:
+            evalResult.distanceKm !== null
+              ? formatDistanceKm(evalResult.distanceKm)
+              : null,
+          nearestZoneName: evalResult.nearestZoneName,
+        });
+      }
+    } else {
+      setOutsideRadiusModal(null);
+    }
+    setFormErrors((prev) => {
+      if (!prev.location) return prev;
+      const next = { ...prev };
+      delete next.location;
+      return next;
+    });
+  };
+
   const executeGpsLookup = () => {
     setLocationError(null);
     if (!('geolocation' in navigator)) {
@@ -594,35 +706,22 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
         };
-        setCustomerLocation(coords);
-        resolveAreaFromCoords(coords);
-        const check = checkDeliveryRadius(coords.lat, coords.lng, storeSettings);
-        if (check.blocked) {
-          setOutsideRadiusModal(check);
-        } else {
-          setOutsideRadiusModal(null);
-        }
-        setFormErrors((prev) => {
-          if (!prev.location) return prev;
-          const next = { ...prev };
-          delete next.location;
-          return next;
-        });
+        applySelectedLocation(coords, true);
         setLocating(false);
       },
       (err) => {
         setLocating(false);
         if (err.code === err.PERMISSION_DENIED) {
           setLocationError(
-            'Location permission was denied. Please enable GPS in your browser or app settings and tap Share Current Location again.'
+            'Location permission was denied. Enable GPS or use "Pick Location on Map" below.'
           );
         } else {
           setLocationError(
-            'Could not read your GPS coordinates right now. Please turn on phone GPS and tap Share Current Location again.'
+            'Could not read your GPS coordinates right now. Turn on phone GPS or tap "Pick Location on Map" below.'
           );
         }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 
@@ -661,24 +760,32 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     [subtotal, floorLevel, hasLift, storeSettings]
   );
 
+  const activeDeliveryZones = useMemo(
+    () => deliveryZones.filter((z) => z.isActive),
+    [deliveryZones]
+  );
+  const hasMultiZoneConfig = deliveryZones.length > 0;
+  const isLocationVerificationRequired =
+    hasMultiZoneConfig || storeSettings.radiusEnabled;
+
   const hasValidGps = isValidGeoPoint(customerLocation);
-  const radiusCheck = useMemo<DeliveryRadiusCheck | null>(() => {
+  const zoneEval = useMemo(() => {
     if (!hasValidGps || !customerLocation) return null;
-    return checkDeliveryRadius(
-      customerLocation.lat,
-      customerLocation.lng,
+    return evaluateLocationForDelivery(
+      customerLocation,
+      deliveryZones,
       storeSettings
     );
-  }, [hasValidGps, customerLocation, storeSettings]);
+  }, [hasValidGps, customerLocation, deliveryZones, storeSettings]);
 
-  const isOutsideDeliveryRadius = Boolean(radiusCheck?.blocked);
+  const isOutsideDeliveryRadius = Boolean(zoneEval?.blocked);
 
-  // Close outside-radius modal automatically if Owner disables radius limit or increases radius
+  // Close outside-radius modal automatically if Owner activates/expands a matching zone
   useEffect(() => {
-    if (!radiusCheck?.blocked && outsideRadiusModal) {
+    if (!zoneEval?.blocked && outsideRadiusModal) {
       setOutsideRadiusModal(null);
     }
-  }, [radiusCheck?.blocked, outsideRadiusModal]);
+  }, [zoneEval?.blocked, outsideRadiusModal]);
 
   const paymentAvailability = useMemo(
     () => getAvailablePaymentOptions(storeSettings),
@@ -722,7 +829,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     bill.totalAmount,
   ]);
 
-  const isGpsRequiredAndMissing = storeSettings.radiusEnabled && !hasValidGps;
+  const isGpsRequiredAndMissing = isLocationVerificationRequired && !hasValidGps;
   const isUpiMissingOrInvalidUtr =
     selectedPaymentMethod === 'UPI' &&
     paymentAvailability.upiEnabled &&
@@ -750,22 +857,17 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
         };
-        setCustomerLocation(coords);
-        resolveAreaFromCoords(coords);
-        const check = checkDeliveryRadius(coords.lat, coords.lng, storeSettings);
-        if (check.blocked) {
-          setOutsideRadiusModal(check);
-        }
+        applySelectedLocation(coords, true);
       },
       () => {
-        // User can tap "Share Current Location" manually
+        // User can tap "Share Current Location" or pick pin on map manually
       },
       { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
     );
     return () => {
       active = false;
     };
-  }, [checkoutOpen, gpsDisclosureAccepted, hasValidGps, locating, storeSettings]);
+  }, [checkoutOpen, gpsDisclosureAccepted, hasValidGps, locating, storeSettings, deliveryZones]);
 
   const handleSaveCustomerProfile = (
     draft: Omit<CustomerProfile, 'updatedAt'>
@@ -841,23 +943,33 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       return;
     }
 
-    // Strict Delivery Radius enforcement: NEVER bypass validation if GPS is unavailable when radiusEnabled is ON
-    if (storeSettings.radiusEnabled) {
+    // Strict Multi-Zone / Delivery Radius enforcement: NEVER bypass validation if GPS/map pin is missing
+    if (isLocationVerificationRequired) {
       if (!customerLocation || !isValidGeoPoint(customerLocation)) {
         setFormErrors({
-          location: `GPS location is required to verify you are within our ${storeSettings.deliveryRadiusKm} km delivery radius. Tap "Share Current Location" first.`,
-          submit: `Please share your live GPS location to verify you are within our ${storeSettings.deliveryRadiusKm} km delivery radius.`,
+          location:
+            'Please share your GPS location or drop a map pin so we can verify you are inside an active delivery zone.',
+          submit:
+            'Please share your GPS location or pick your location on the map before placing your order.',
         });
         return;
       }
-      const localRadiusCheck = checkDeliveryRadius(
-        customerLocation.lat,
-        customerLocation.lng,
+      const localEval = evaluateLocationForDelivery(
+        customerLocation,
+        deliveryZones,
         storeSettings
       );
-      if (localRadiusCheck.blocked) {
-        setOutsideRadiusModal(localRadiusCheck);
-        setFormErrors({ submit: localRadiusCheck.modalMessage });
+      if (localEval.blocked) {
+        setOutsideRadiusModal({
+          modalMessage: localEval.message,
+          maxRadiusKm: localEval.maxRadiusKm,
+          formattedDistance:
+            localEval.distanceKm !== null
+              ? formatDistanceKm(localEval.distanceKm)
+              : null,
+          nearestZoneName: localEval.nearestZoneName,
+        });
+        setFormErrors({ submit: localEval.message });
         return;
       }
     }
@@ -899,15 +1011,20 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
         existingCustomer,
         freshRidersRaw,
         freshOrdersRaw,
+        freshZones,
       ] = await Promise.all([
         getStoreSettings().catch(() => storeSettings),
         dbGet<Record<string, Product>>('products').catch(() => null),
         dbGet<CustomerRecord>(`customers/${cleanMobile}`).catch(() => null),
         dbGet<Record<string, RiderRecord>>('riders').catch(() => ridersMap),
         dbGet<Record<string, Order>>('orders').catch(() => null),
+        getDeliveryZones().catch(() => deliveryZones),
       ]);
 
       setStoreSettings(freshSettings);
+      if (freshZones.length > 0) {
+        setDeliveryZones(freshZones);
+      }
 
       const authoritativeCatalog: Product[] =
         freshProductsRaw && Object.keys(freshProductsRaw).length > 0
@@ -934,15 +1051,27 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
           }))
         : allOrders;
 
-      if (freshSettings.radiusEnabled && customerLocation && isValidGeoPoint(customerLocation)) {
-        const freshRadiusCheck = checkDeliveryRadius(
-          customerLocation.lat,
-          customerLocation.lng,
+      if (
+        (freshZones.length > 0 || freshSettings.radiusEnabled) &&
+        customerLocation &&
+        isValidGeoPoint(customerLocation)
+      ) {
+        const freshEval = evaluateLocationForDelivery(
+          customerLocation,
+          freshZones,
           freshSettings
         );
-        if (freshRadiusCheck.blocked) {
-          setOutsideRadiusModal(freshRadiusCheck);
-          setFormErrors({ submit: freshRadiusCheck.modalMessage });
+        if (freshEval.blocked) {
+          setOutsideRadiusModal({
+            modalMessage: freshEval.message,
+            maxRadiusKm: freshEval.maxRadiusKm,
+            formattedDistance:
+              freshEval.distanceKm !== null
+                ? formatDistanceKm(freshEval.distanceKm)
+                : null,
+            nearestZoneName: freshEval.nearestZoneName,
+          });
+          setFormErrors({ submit: freshEval.message });
           return;
         }
       }
@@ -965,6 +1094,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
         upiUtr: cleanUtr,
         riders: ridersList,
         existingOrders: ordersList,
+        deliveryZones: freshZones,
       });
 
       if (!canonical.ok) {
@@ -1274,13 +1404,15 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                 <span>
                   {resolvingAreaName
                     ? 'Detecting your live GPS area…'
-                    : liveAreaName
-                      ? storeSettings.radiusEnabled
-                        ? `Delivering in ${liveAreaName} (Within ${storeSettings.deliveryRadiusKm} km Radius)`
-                        : `Delivering in ${liveAreaName}`
-                      : storeSettings.radiusEnabled
-                        ? `Delivering Near You (Within ${storeSettings.deliveryRadiusKm} km Radius)`
-                        : 'Fast Local Water & Cold Drinks Delivery'}
+                    : zoneEval?.matchedZone
+                      ? `Delivering in ${zoneEval.matchedZone.name} Zone (${zoneEval.matchedZone.radiusKm} km Radius)`
+                      : liveAreaName
+                        ? activeDeliveryZones.length > 0
+                          ? `Delivering in ${liveAreaName} · ${activeDeliveryZones.length} Active ${activeDeliveryZones.length === 1 ? 'Zone' : 'Zones'}`
+                          : `Delivering in ${liveAreaName}`
+                        : activeDeliveryZones.length > 0
+                          ? `Serving ${activeDeliveryZones.length} Active Delivery ${activeDeliveryZones.length === 1 ? 'Zone' : 'Zones'}`
+                          : 'Fast Local Water & Cold Drinks Delivery'}
                 </span>
               </p>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mt-1 text-balance">
@@ -1300,39 +1432,61 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
             </button>
           </div>
 
-          {radiusCheck && (
+          {zoneEval && (
             <div
               role="status"
+              data-testid="hero-zone-status-banner"
               className={`mt-4 rounded-xl px-4 py-3 text-sm font-medium flex items-center gap-2.5 ${
-                !radiusCheck.blocked
+                !zoneEval.blocked
                   ? 'bg-emerald-500/20 border border-emerald-300/50 text-emerald-50'
                   : 'bg-red-500/25 border border-red-300/60 text-red-50'
               }`}
             >
-              {!radiusCheck.blocked ? (
+              {!zoneEval.blocked ? (
                 <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
               ) : (
                 <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
               )}
-              {!radiusCheck.radiusEnabled ? (
-                <span>
-                  Delivery Radius Limit is OFF · You are{' '}
-                  <strong className="tabular-nums">{radiusCheck.formattedDistance}</strong>{' '}
-                  from our store.
-                </span>
-              ) : radiusCheck.withinRadius ? (
-                <span>
-                  Within {radiusCheck.maxRadiusKm} km Fast Delivery Zone · You are{' '}
-                  <strong className="tabular-nums">{radiusCheck.formattedDistance}</strong>{' '}
-                  from our store.
-                </span>
+              {!zoneEval.blocked ? (
+                zoneEval.matchedZone ? (
+                  <span>
+                    Within <strong>{zoneEval.matchedZone.name}</strong> Delivery Zone ({zoneEval.matchedZone.radiusKm} km radius)
+                    {zoneEval.distanceKm !== null && (
+                      <>
+                        {' '}· You are{' '}
+                        <strong className="tabular-nums">
+                          {formatDistanceKm(zoneEval.distanceKm)}
+                        </strong>{' '}
+                        from zone center.
+                      </>
+                    )}
+                  </span>
+                ) : (
+                  <span>
+                    Location verified for delivery
+                    {zoneEval.distanceKm !== null && (
+                      <>
+                        {' '}·{' '}
+                        <strong className="tabular-nums">
+                          {formatDistanceKm(zoneEval.distanceKm)}
+                        </strong>{' '}
+                        from store.
+                      </>
+                    )}
+                  </span>
+                )
               ) : (
                 <span>
-                  🚫 Outside Delivery Radius — We currently deliver only within a{' '}
-                  <strong className="tabular-nums">{radiusCheck.maxRadiusKm} km</strong>{' '}
-                  radius. Your location is{' '}
-                  <strong className="tabular-nums">{radiusCheck.formattedDistance}</strong>{' '}
-                  away.
+                  🚫 {zoneEval.message || OUTSIDE_ACTIVE_ZONES_MESSAGE}
+                  {zoneEval.nearestZoneName && zoneEval.distanceKm !== null && (
+                    <>
+                      {' '}Nearest zone: <strong>{zoneEval.nearestZoneName}</strong> (
+                      <strong className="tabular-nums">
+                        {formatDistanceKm(zoneEval.distanceKm)}
+                      </strong>{' '}
+                      away).
+                    </>
+                  )}
                 </span>
               )}
             </div>
@@ -1893,6 +2047,14 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                             >
                               {formatOrderIdLabel(order)}
                             </span>
+                            {order.deliveryZoneName && (
+                              <span
+                                data-testid={`customer-order-zone-${order.id}`}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
+                              >
+                                Zone: {order.deliveryZoneName}
+                              </span>
+                            )}
                             <span>
                               · {formatTimestamp(order.createdAt)} ·{' '}
                               {order.serviceMode === 'events'
@@ -2481,14 +2643,14 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                   <p className="text-xs text-red-600 mt-1">{formErrors.address}</p>
                 )}
 
-                {/* GPS Location Capture — Required when Delivery Radius Limit is ON */}
+                {/* GPS & Map Pin Location Verification against Active Delivery Zones */}
                 <div
                   className={`mt-3 rounded-xl border p-3.5 space-y-2.5 ${
                     isOutsideDeliveryRadius
                       ? 'bg-red-50 border-red-300'
                       : hasValidGps
                         ? 'bg-emerald-50 border-emerald-300'
-                        : storeSettings.radiusEnabled
+                        : isLocationVerificationRequired
                           ? 'bg-amber-50 border-amber-300'
                           : 'bg-blue-50/70 border-blue-200'
                   }`}
@@ -2496,12 +2658,13 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p
+                        data-testid="checkout-zone-status-heading"
                         className={`text-xs font-bold flex items-center gap-1.5 ${
                           isOutsideDeliveryRadius
                             ? 'text-red-900'
                             : hasValidGps
                               ? 'text-emerald-900'
-                              : storeSettings.radiusEnabled
+                              : isLocationVerificationRequired
                                 ? 'text-amber-950'
                                 : 'text-blue-950'
                         }`}
@@ -2509,66 +2672,104 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                         <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>
                           {isOutsideDeliveryRadius
-                            ? `Outside ${radiusCheck?.maxRadiusKm ?? storeSettings.deliveryRadiusKm} km delivery radius`
-                            : hasValidGps
-                              ? 'Current GPS Location Captured'
-                              : storeSettings.radiusEnabled
-                                ? `GPS Location Required (${storeSettings.deliveryRadiusKm} km Radius Check)`
-                                : 'GPS Location (Optional — Helps Faster Delivery)'}
+                            ? 'Outside Active Service Zones'
+                            : hasValidGps && zoneEval?.matchedZone
+                              ? `Delivery Zone Matched: ${zoneEval.matchedZone.name}`
+                              : hasValidGps
+                                ? 'Current GPS Location Captured'
+                                : isLocationVerificationRequired
+                                  ? 'Location Check Required (Active Delivery Zones)'
+                                  : 'GPS Location (Optional — Helps Faster Delivery)'}
                         </span>
                       </p>
                       {hasValidGps && customerLocation ? (
                         <p
+                          data-testid="checkout-zone-status-detail"
                           className={`text-xs tabular-nums mt-0.5 ${
                             isOutsideDeliveryRadius
                               ? 'text-red-800 font-semibold'
-                              : 'text-emerald-800'
+                              : 'text-emerald-800 font-medium'
                           }`}
                         >
-                          Coordinates: {customerLocation.lat.toFixed(5)},{' '}
-                          {customerLocation.lng.toFixed(5)}
-                          {radiusCheck
-                            ? ` · ${radiusCheck.formattedDistance} from store`
-                            : ''}
+                          {isOutsideDeliveryRadius
+                            ? zoneEval?.message || OUTSIDE_ACTIVE_ZONES_MESSAGE
+                            : zoneEval?.matchedZone
+                              ? `${zoneEval.matchedZone.name} · ${
+                                  zoneEval.distanceKm !== null
+                                    ? formatDistanceKm(zoneEval.distanceKm)
+                                    : ''
+                                } from zone center (${customerLocation.lat.toFixed(5)}, ${customerLocation.lng.toFixed(5)})`
+                              : `Coordinates: ${customerLocation.lat.toFixed(5)}, ${customerLocation.lng.toFixed(5)}${
+                                  zoneEval?.distanceKm !== null && zoneEval?.distanceKm !== undefined
+                                    ? ` · ${formatDistanceKm(zoneEval.distanceKm)} from store`
+                                    : ''
+                                }`}
                         </p>
                       ) : (
                         <p
                           className={`text-xs mt-0.5 ${
-                            storeSettings.radiusEnabled
+                            isLocationVerificationRequired
                               ? 'text-amber-900 font-medium'
                               : 'text-blue-900'
                           }`}
                         >
-                          {storeSettings.radiusEnabled
-                            ? `Tap "Share Current Location" to verify you are within our ${storeSettings.deliveryRadiusKm} km delivery zone.`
-                            : 'Share your GPS pin if available, or place your order directly using your written address.'}
+                          {hasMultiZoneConfig
+                            ? `Tap "Share Current Location" or pick a map pin to verify delivery in our ${activeDeliveryZones.length} active ${
+                                activeDeliveryZones.length === 1 ? 'zone' : 'zones'
+                              }.`
+                            : storeSettings.radiusEnabled
+                              ? `Tap "Share Current Location" to verify you are within our ${storeSettings.deliveryRadiusKm} km delivery zone.`
+                              : 'Share your GPS pin if available, or place your order directly using your written address.'}
                         </p>
                       )}
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={locating}
-                    onClick={handleVerifyLocation}
-                    data-testid="checkout-share-gps-btn"
-                    className={`w-full min-h-[46px] px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
-                      hasValidGps
-                        ? 'bg-white border border-emerald-400 text-emerald-900 hover:bg-emerald-100'
-                        : storeSettings.radiusEnabled
-                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                          : 'bg-white border border-blue-300 text-blue-800 hover:bg-blue-100'
-                    }`}
-                  >
-                    <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      {locating
-                        ? 'Capturing Current GPS…'
-                        : hasValidGps
-                          ? 'Refresh Current Location'
-                          : 'Share Current Location'}
-                    </span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={locating}
+                      onClick={handleVerifyLocation}
+                      data-testid="checkout-share-gps-btn"
+                      className={`w-full min-h-[46px] px-3.5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
+                        hasValidGps && !isOutsideDeliveryRadius
+                          ? 'bg-white border border-emerald-400 text-emerald-900 hover:bg-emerald-100'
+                          : isLocationVerificationRequired
+                            ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                            : 'bg-white border border-blue-300 text-blue-800 hover:bg-blue-100'
+                      }`}
+                    >
+                      <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {locating
+                          ? 'Capturing GPS…'
+                          : hasValidGps
+                            ? 'Refresh GPS'
+                            : 'Share Current Location'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setMapPickerOpen((prev) => !prev)}
+                      data-testid="checkout-toggle-map-picker-btn"
+                      aria-expanded={mapPickerOpen}
+                      className="w-full min-h-[46px] px-3.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <MapPin className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
+                      <span>
+                        {mapPickerOpen ? 'Hide Map Picker' : 'Pick Location on Map'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {mapPickerOpen && (
+                    <MapPinPicker
+                      selectedPoint={customerLocation}
+                      activeZones={activeDeliveryZones}
+                      onSelectPoint={(pt) => applySelectedLocation(pt, false)}
+                    />
+                  )}
 
                   {formErrors.location && (
                     <p
@@ -2583,7 +2784,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                   {locationError && (
                     <p role="status" className="text-xs text-amber-900 font-medium">
                       {locationError}
-                      {!storeSettings.radiusEnabled
+                      {!isLocationVerificationRequired
                         ? ' You can still place your order using your address.'
                         : ''}
                     </p>
@@ -2968,13 +3169,13 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                 )}
               </div>
 
-              {isOutsideDeliveryRadius && radiusCheck && (
+              {isOutsideDeliveryRadius && zoneEval && (
                 <div
                   role="alert"
                   data-testid="outside-radius-inline-alert"
                   className="rounded-xl bg-red-50 border border-red-300 px-3.5 py-3 text-xs font-semibold text-red-900 leading-relaxed"
                 >
-                  {radiusCheck.modalMessage}
+                  {zoneEval.message}
                 </div>
               )}
 
@@ -3003,6 +3204,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                     !storeSettings.isOpen ||
                     paymentAvailability.checkoutDisabled ||
                     !minOrderCheck.met ||
+                    isOutsideDeliveryRadius ||
                     submittingOrder ||
                     !hasRequiredCheckoutFields
                   }
@@ -3021,9 +3223,9 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                       : !minOrderCheck.met
                         ? `Add ₹${minOrderCheck.remaining} more to reach ₹${minOrderCheck.minOrderAmount} min order`
                         : isOutsideDeliveryRadius
-                          ? `Outside ${radiusCheck?.maxRadiusKm ?? storeSettings.deliveryRadiusKm} km delivery radius`
+                          ? 'Outside Active Service Zones'
                           : isGpsRequiredAndMissing
-                            ? 'Share GPS Location to Place Order'
+                            ? 'Share GPS or Pick Map Pin to Place Order'
                             : isUpiMissingOrInvalidUtr
                               ? 'Enter 12-Digit UTR to Place Order'
                               : submittingOrder
@@ -3036,7 +3238,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
         </div>
       )}
 
-      {/* Outside Delivery Radius Blocking Modal Pop-up */}
+      {/* Outside Active Service Zones Blocking Modal Pop-up */}
       {outsideRadiusModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-4"
@@ -3053,13 +3255,13 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                   id="outside-radius-modal-title"
                   className="font-display text-lg font-extrabold leading-tight"
                 >
-                  🚫 Outside Delivery Radius
+                  Outside Active Service Zones
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setOutsideRadiusModal(null)}
-                aria-label="Close delivery radius notice"
+                aria-label="Close delivery zone notice"
                 className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-red-700 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -3072,12 +3274,20 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
               >
                 {outsideRadiusModal.modalMessage}
               </p>
-              <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-900 flex items-center justify-between gap-2 tabular-nums">
-                <span>Max Delivery Radius: {outsideRadiusModal.maxRadiusKm} km</span>
-                <span className="font-extrabold">
-                  Your Distance: {outsideRadiusModal.formattedDistance}
-                </span>
-              </div>
+              {outsideRadiusModal.nearestZoneName &&
+                outsideRadiusModal.formattedDistance && (
+                  <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-900 flex items-center justify-between gap-2 tabular-nums">
+                    <span>
+                      Nearest Zone: {outsideRadiusModal.nearestZoneName}
+                      {outsideRadiusModal.maxRadiusKm
+                        ? ` (${outsideRadiusModal.maxRadiusKm} km)`
+                        : ''}
+                    </span>
+                    <span className="font-extrabold">
+                      {outsideRadiusModal.formattedDistance} away
+                    </span>
+                  </div>
+                )}
               <div className="flex flex-col sm:flex-row gap-2">
                 <button
                   type="button"

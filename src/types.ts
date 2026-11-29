@@ -112,6 +112,17 @@ export interface GeoPoint {
   lng: number;
 }
 
+export interface DeliveryZone {
+  id: string;
+  name: string;
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt?: number;
+}
+
 export interface RiderLiveLocation extends GeoPoint {
   updatedAt: number;
 }
@@ -132,6 +143,8 @@ export interface Order {
   customerLat?: number | null;
   customerLng?: number | null;
   customerLocation?: GeoPoint | null;
+  deliveryZoneId?: string | null;
+  deliveryZoneName?: string | null;
   gpsStatus?: 'captured' | 'address_only';
   riderLat?: number | null;
   riderLng?: number | null;
@@ -186,6 +199,8 @@ export interface RiderRecord {
   password: string;
   isActive: boolean;
   isOnline: boolean;
+  assignedZoneId?: string | null;
+  assignedZoneName?: string | null;
   lastSelfie?: string | null;
   dutyOnTime?: number | null;
   liveLocation?: RiderLiveLocation | null;

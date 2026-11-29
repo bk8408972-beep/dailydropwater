@@ -6,10 +6,12 @@ export interface LeafletLatLngExpressionTuple extends Array<number> {
 
 export interface LeafletMarker {
   setLatLng(latlng: [number, number]): this;
+  getLatLng?(): { lat: number; lng: number };
   setIcon(icon: unknown): this;
   bindPopup(html: string): this;
   setPopupContent(html: string): this;
   openPopup(): this;
+  on?(event: string, handler: () => void): this;
   addTo(map: LeafletMap): this;
   remove(): void;
 }
@@ -20,6 +22,12 @@ export interface LeafletPolyline {
   remove(): void;
 }
 
+export interface LeafletCircle {
+  addTo(map: LeafletMap): this;
+  bindPopup?(html: string): this;
+  remove(): void;
+}
+
 export interface LeafletMap {
   setView(center: [number, number], zoom: number): this;
   flyTo(center: [number, number], zoom: number, options?: { duration?: number }): this;
@@ -27,6 +35,11 @@ export interface LeafletMap {
     bounds: Array<[number, number]>,
     options?: { padding?: [number, number]; maxZoom?: number }
   ): this;
+  on?(
+    event: string,
+    handler: (e: { latlng: { lat: number; lng: number } }) => void
+  ): this;
+  off?(event: string): this;
   invalidateSize(): this;
   remove(): void;
 }
@@ -52,7 +65,20 @@ export interface LeafletStatic {
     iconAnchor?: [number, number];
     popupAnchor?: [number, number];
   }): unknown;
-  marker(latlng: [number, number], options?: { icon?: unknown }): LeafletMarker;
+  marker(
+    latlng: [number, number],
+    options?: { icon?: unknown; draggable?: boolean }
+  ): LeafletMarker;
+  circle?(
+    latlng: [number, number],
+    options?: {
+      radius: number;
+      color?: string;
+      fillColor?: string;
+      fillOpacity?: number;
+      weight?: number;
+    }
+  ): LeafletCircle;
   polyline(
     latlngs: Array<[number, number]>,
     options?: {
