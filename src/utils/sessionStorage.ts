@@ -9,6 +9,18 @@ export const OWNER_SESSION_STORAGE_KEY = 'dailydrop_owner_session_v1';
 export const RIDER_SESSION_STORAGE_KEY = 'dailydrop_rider_session_v1';
 export const CUSTOMER_PROFILE_STORAGE_KEY = 'dailydrop_customer_profile_v1';
 export const GPS_DISCLOSURE_STORAGE_KEY = 'dailydrop_gps_disclosure_accepted_v1';
+export const CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY =
+  'dailydrop_customer_verified_location_v1';
+
+export interface SavedCustomerLocation {
+  lat: number;
+  lng: number;
+  address: string;
+  deliveryZoneId: string | null;
+  deliveryZoneName: string | null;
+  areaName: string | null;
+  verifiedAt: number;
+}
 
 export interface PersistentOwnerSession {
   authenticated: true;
@@ -270,6 +282,133 @@ export function clearGpsDisclosureAccepted(
 ): void {
   try {
     storage?.removeItem(GPS_DISCLOSURE_STORAGE_KEY);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function normalizeAddressForComparison(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function hasCustomerAddressChanged(
+  savedAddress: string | null | undefined,
+  currentAddress: string
+): boolean {
+  const baseline = normalizeAddressForComparison(savedAddress || '');
+  if (!baseline) return false;
+  return normalizeAddressForComparison(currentAddress) !== baseline;
+}
+
+export function loadSavedCustomerLocation(
+  storage: StorageLike | null = getDefaultStorage()
+): SavedCustomerLocation | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedCustomerLocation> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const lat = Number(parsed.lat);
+    const lng = Number(parsed.lng);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return null;
+    }
+    return {
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      address:
+        typeof parsed.address === 'string'
+          ? sanitizeAddressInput(parsed.address, 260)
+          : '',
+      deliveryZoneId:
+        typeof parsed.deliveryZoneId === 'string' && parsed.deliveryZoneId.trim()
+          ? parsed.deliveryZoneId.trim()
+          : null,
+      deliveryZoneName:
+        typeof parsed.deliveryZoneName === 'string' && parsed.deliveryZoneName.trim()
+          ? sanitizeTextInput(parsed.deliveryZoneName, 64)
+          : null,
+      areaName:
+        typeof parsed.areaName === 'string' && parsed.areaName.trim()
+          ? sanitizeTextInput(parsed.areaName, 120)
+          : null,
+      verifiedAt:
+        typeof parsed.verifiedAt === 'number' && Number.isFinite(parsed.verifiedAt)
+          ? parsed.verifiedAt
+          : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveVerifiedCustomerLocation(
+  loc: {
+    lat: number;
+    lng: number;
+    address?: string;
+    deliveryZoneId?: string | null;
+    deliveryZoneName?: string | null;
+    areaName?: string | null;
+  },
+  storage: StorageLike | null = getDefaultStorage(),
+  nowMs: number = Date.now()
+): SavedCustomerLocation | null {
+  const lat = Number(loc.lat);
+  const lng = Number(loc.lng);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+  const clean: SavedCustomerLocation = {
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+    address: loc.address ? sanitizeAddressInput(loc.address, 260) : '',
+    deliveryZoneId:
+      typeof loc.deliveryZoneId === 'string' && loc.deliveryZoneId.trim()
+        ? loc.deliveryZoneId.trim()
+        : null,
+    deliveryZoneName:
+      typeof loc.deliveryZoneName === 'string' && loc.deliveryZoneName.trim()
+        ? sanitizeTextInput(loc.deliveryZoneName, 64)
+        : null,
+    areaName:
+      typeof loc.areaName === 'string' && loc.areaName.trim()
+        ? sanitizeTextInput(loc.areaName, 120)
+        : null,
+    verifiedAt: nowMs,
+  };
+  try {
+    storage?.setItem(
+      CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY,
+      JSON.stringify(clean)
+    );
+  } catch {
+    // Ignore storage restrictions
+  }
+  return clean;
+}
+
+export function clearSavedCustomerLocation(
+  storage: StorageLike | null = getDefaultStorage()
+): void {
+  try {
+    storage?.removeItem(CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY);
   } catch {
     // Ignore storage restrictions
   }

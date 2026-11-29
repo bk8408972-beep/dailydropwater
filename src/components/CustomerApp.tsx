@@ -118,10 +118,15 @@ import {
 } from '../utils/orderSequence';
 import {
   clearCustomerProfile,
+  clearSavedCustomerLocation,
   hasAcceptedGpsDisclosure,
+  hasCustomerAddressChanged,
   loadCustomerProfile,
+  loadSavedCustomerLocation,
   saveCustomerProfile,
   saveGpsDisclosureAccepted,
+  saveVerifiedCustomerLocation,
+  type SavedCustomerLocation,
 } from '../utils/sessionStorage';
 import { fetchLiveAreaName } from '../utils/reverseGeocode';
 import {
@@ -227,7 +232,16 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
   const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
-  const [customerLocation, setCustomerLocation] = useState<GeoPoint | null>(null);
+  const initialSavedLocation = useMemo(() => loadSavedCustomerLocation(), []);
+  const [savedVerifiedLocation, setSavedVerifiedLocation] =
+    useState<SavedCustomerLocation | null>(() => initialSavedLocation);
+  const [customerLocation, setCustomerLocation] = useState<GeoPoint | null>(() =>
+    initialSavedLocation
+      ? { lat: initialSavedLocation.lat, lng: initialSavedLocation.lng }
+      : null
+  );
+  const [changingAddress, setChangingAddress] = useState(false);
+  const checkoutAddressRef = useRef<HTMLTextAreaElement | null>(null);
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
   const [outsideRadiusModal, setOutsideRadiusModal] = useState<{
     modalMessage: string;
@@ -268,7 +282,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     }
   });
   const [address, setAddress] = useState(
-    () => initialCustomerProfile?.address ?? ''
+    () => initialSavedLocation?.address || initialCustomerProfile?.address || ''
   );
   const [floorLevel, setFloorLevel] = useState<FloorLevel | null>(null);
   const [hasLift, setHasLift] = useState<boolean | null>(null);
@@ -282,7 +296,9 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     () => hasAcceptedGpsDisclosure()
   );
   const [gpsDisclosureOpen, setGpsDisclosureOpen] = useState<boolean>(false);
-  const [liveAreaName, setLiveAreaName] = useState<string | null>(null);
+  const [liveAreaName, setLiveAreaName] = useState<string | null>(
+    () => initialSavedLocation?.areaName || null
+  );
   const [resolvingAreaName, setResolvingAreaName] = useState<boolean>(false);
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -602,6 +618,24 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       .then((area) => {
         if (area) {
           setLiveAreaName(area);
+          setSavedVerifiedLocation((prev) => {
+            if (
+              !prev ||
+              Math.abs(prev.lat - coords.lat) > 0.0001 ||
+              Math.abs(prev.lng - coords.lng) > 0.0001
+            ) {
+              return prev;
+            }
+            const updated = saveVerifiedCustomerLocation({
+              lat: prev.lat,
+              lng: prev.lng,
+              address: prev.address,
+              deliveryZoneId: prev.deliveryZoneId,
+              deliveryZoneName: prev.deliveryZoneName,
+              areaName: area,
+            });
+            return updated ?? prev;
+          });
         }
       })
       .finally(() => {
@@ -683,6 +717,19 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       }
     } else {
       setOutsideRadiusModal(null);
+      setChangingAddress(false);
+      setMapPickerOpen(false);
+      const persisted = saveVerifiedCustomerLocation({
+        lat: coords.lat,
+        lng: coords.lng,
+        address: address.trim(),
+        deliveryZoneId: evalResult.matchedZone?.id ?? null,
+        deliveryZoneName: evalResult.matchedZone?.name ?? null,
+        areaName: liveAreaName,
+      });
+      if (persisted) {
+        setSavedVerifiedLocation(persisted);
+      }
     }
     setFormErrors((prev) => {
       if (!prev.location) return prev;
@@ -768,15 +815,52 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
   const isLocationVerificationRequired =
     hasMultiZoneConfig || storeSettings.radiusEnabled;
 
-  const hasValidGps = isValidGeoPoint(customerLocation);
+  const isAddressEdited = Boolean(
+    savedVerifiedLocation &&
+      hasCustomerAddressChanged(savedVerifiedLocation.address, address)
+  );
+  const needsLocationReverify = changingAddress || isAddressEdited;
+  const activeVerifiedLocation: GeoPoint | null = needsLocationReverify
+    ? null
+    : customerLocation;
+
+  const hasValidGps = isValidGeoPoint(activeVerifiedLocation);
+  const usingSavedVerifiedLocation = Boolean(
+    savedVerifiedLocation && !needsLocationReverify && hasValidGps
+  );
+
   const zoneEval = useMemo(() => {
-    if (!hasValidGps || !customerLocation) return null;
+    if (!hasValidGps || !activeVerifiedLocation) return null;
+    if (deliveryZones.length === 0 && savedVerifiedLocation?.deliveryZoneName) {
+      return {
+        blocked: false,
+        message: '',
+        matchedZone: {
+          id: savedVerifiedLocation.deliveryZoneId || 'saved',
+          name: savedVerifiedLocation.deliveryZoneName,
+          centerLat: savedVerifiedLocation.lat,
+          centerLng: savedVerifiedLocation.lng,
+          radiusKm: storeSettings.deliveryRadiusKm,
+          isActive: true,
+          createdAt: savedVerifiedLocation.verifiedAt,
+        },
+        distanceKm: null,
+        maxRadiusKm: storeSettings.deliveryRadiusKm,
+        nearestZoneName: savedVerifiedLocation.deliveryZoneName,
+      };
+    }
     return evaluateLocationForDelivery(
-      customerLocation,
+      activeVerifiedLocation,
       deliveryZones,
       storeSettings
     );
-  }, [hasValidGps, customerLocation, deliveryZones, storeSettings]);
+  }, [
+    hasValidGps,
+    activeVerifiedLocation,
+    deliveryZones,
+    storeSettings,
+    savedVerifiedLocation,
+  ]);
 
   const isOutsideDeliveryRadius = Boolean(zoneEval?.blocked);
 
@@ -845,9 +929,18 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     typeof hasLift === 'boolean' &&
     (serviceMode !== 'events' || Boolean(eventDate.trim() && timeSlot.trim()));
 
-  // Only attempt automatic GPS capture when checkout opens AFTER prominent GPS disclosure is accepted
+  // Only attempt automatic GPS capture on first-time checkout (never when saved verified location exists or while changing address)
   useEffect(() => {
-    if (!checkoutOpen || !gpsDisclosureAccepted || hasValidGps || locating) return;
+    if (
+      !checkoutOpen ||
+      !gpsDisclosureAccepted ||
+      hasValidGps ||
+      savedVerifiedLocation ||
+      needsLocationReverify ||
+      locating
+    ) {
+      return;
+    }
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
     let active = true;
     navigator.geolocation.getCurrentPosition(
@@ -867,13 +960,67 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
     return () => {
       active = false;
     };
-  }, [checkoutOpen, gpsDisclosureAccepted, hasValidGps, locating, storeSettings, deliveryZones]);
+  }, [
+    checkoutOpen,
+    gpsDisclosureAccepted,
+    hasValidGps,
+    savedVerifiedLocation,
+    needsLocationReverify,
+    locating,
+    storeSettings,
+    deliveryZones,
+  ]);
+
+  const handleStartChangeAddress = () => {
+    setChangingAddress(true);
+    setOutsideRadiusModal(null);
+    setLocationError(null);
+    setFormErrors((prev) => {
+      if (!prev.location && !prev.submit) return prev;
+      const next = { ...prev };
+      delete next.location;
+      delete next.submit;
+      return next;
+    });
+    window.setTimeout(() => {
+      checkoutAddressRef.current?.focus();
+    }, 30);
+  };
+
+  const handleCancelChangeAddress = () => {
+    if (!savedVerifiedLocation) return;
+    setAddress(savedVerifiedLocation.address);
+    setCustomerLocation({
+      lat: savedVerifiedLocation.lat,
+      lng: savedVerifiedLocation.lng,
+    });
+    setChangingAddress(false);
+    setMapPickerOpen(false);
+    setOutsideRadiusModal(null);
+    setLocationError(null);
+    setFormErrors((prev) => {
+      if (!prev.location && !prev.submit) return prev;
+      const next = { ...prev };
+      delete next.location;
+      delete next.submit;
+      return next;
+    });
+  };
 
   const handleSaveCustomerProfile = (
     draft: Omit<CustomerProfile, 'updatedAt'>
   ) => {
     const saved = saveCustomerProfile(draft);
     if (saved) {
+      if (
+        savedVerifiedLocation &&
+        hasCustomerAddressChanged(savedVerifiedLocation.address, saved.address)
+      ) {
+        clearSavedCustomerLocation();
+        setSavedVerifiedLocation(null);
+        setCustomerLocation(null);
+        setChangingAddress(false);
+      }
       setCustomerProfile(saved);
       setCustomerName(saved.name);
       setCustomerMobile(saved.mobile);
@@ -890,7 +1037,12 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
 
   const handleCustomerLogout = () => {
     clearCustomerProfile();
+    clearSavedCustomerLocation();
     setCustomerProfile(null);
+    setSavedVerifiedLocation(null);
+    setCustomerLocation(null);
+    setChangingAddress(false);
+    setLiveAreaName(null);
     setCustomerName('');
     setCustomerMobile('');
     setAddress('');
@@ -911,7 +1063,10 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       await deleteCustomerProfileData(cleanMobile);
     }
     clearCustomerProfile();
+    clearSavedCustomerLocation();
     setCustomerProfile(null);
+    setSavedVerifiedLocation(null);
+    setChangingAddress(false);
     setCustomerName('');
     setCustomerMobile('');
     setAddress('');
@@ -943,19 +1098,21 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       return;
     }
 
-    // Strict Multi-Zone / Delivery Radius enforcement: NEVER bypass validation if GPS/map pin is missing
+    // Strict Multi-Zone / Delivery Radius enforcement: NEVER bypass validation if GPS/map pin is missing or address changed without re-verification
     if (isLocationVerificationRequired) {
-      if (!customerLocation || !isValidGeoPoint(customerLocation)) {
+      if (!activeVerifiedLocation || !isValidGeoPoint(activeVerifiedLocation)) {
         setFormErrors({
-          location:
-            'Please share your GPS location or drop a map pin so we can verify you are inside an active delivery zone.',
-          submit:
-            'Please share your GPS location or pick your location on the map before placing your order.',
+          location: needsLocationReverify
+            ? 'You entered a new delivery address. Please tap "Share Current Location" or pick your new pin on the map to verify your delivery zone.'
+            : 'Please share your GPS location or drop a map pin so we can verify you are inside an active delivery zone.',
+          submit: needsLocationReverify
+            ? 'Please verify GPS or pick a map pin for your new delivery address before placing your order.'
+            : 'Please share your GPS location or pick your location on the map before placing your order.',
         });
         return;
       }
       const localEval = evaluateLocationForDelivery(
-        customerLocation,
+        activeVerifiedLocation,
         deliveryZones,
         storeSettings
       );
@@ -978,8 +1135,8 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       customerName,
       customerMobile,
       address,
-      customerLat: customerLocation?.lat ?? null,
-      customerLng: customerLocation?.lng ?? null,
+      customerLat: activeVerifiedLocation?.lat ?? null,
+      customerLng: activeVerifiedLocation?.lng ?? null,
       floorLevel,
       hasLift,
       serviceMode,
@@ -1053,11 +1210,11 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
 
       if (
         (freshZones.length > 0 || freshSettings.radiusEnabled) &&
-        customerLocation &&
-        isValidGeoPoint(customerLocation)
+        activeVerifiedLocation &&
+        isValidGeoPoint(activeVerifiedLocation)
       ) {
         const freshEval = evaluateLocationForDelivery(
-          customerLocation,
+          activeVerifiedLocation,
           freshZones,
           freshSettings
         );
@@ -1083,7 +1240,7 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
         customerName,
         customerMobile: cleanMobile,
         address,
-        customerLocation,
+        customerLocation: activeVerifiedLocation,
         floorLevel,
         hasLift,
         serviceMode,
@@ -1126,6 +1283,22 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       });
       if (savedProfile) {
         setCustomerProfile(savedProfile);
+      }
+
+      if (newOrder.customerLocation && isValidGeoPoint(newOrder.customerLocation)) {
+        const savedLoc = saveVerifiedCustomerLocation({
+          lat: newOrder.customerLocation.lat,
+          lng: newOrder.customerLocation.lng,
+          address: newOrder.address,
+          deliveryZoneId: newOrder.deliveryZoneId ?? null,
+          deliveryZoneName: newOrder.deliveryZoneName ?? null,
+          areaName: liveAreaName,
+        });
+        if (savedLoc) {
+          setSavedVerifiedLocation(savedLoc);
+          setCustomerLocation({ lat: savedLoc.lat, lng: savedLoc.lng });
+          setChangingAddress(false);
+        }
       }
 
       try {
@@ -1420,19 +1593,34 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
               </h1>
             </div>
 
-            <button
-              type="button"
-              data-testid="verify-location-btn"
-              onClick={handleVerifyLocation}
-              disabled={locating}
-              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.99] text-blue-950 font-bold text-sm flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-70"
-            >
-              <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{locating ? 'Checking GPS…' : 'Verify My Location'}</span>
-            </button>
+            {usingSavedVerifiedLocation && !isOutsideDeliveryRadius ? (
+              <div
+                data-testid="saved-location-verified-badge"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-300/60 text-emerald-50 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shrink-0"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                <span>
+                  {zoneEval?.matchedZone?.name ||
+                    savedVerifiedLocation?.deliveryZoneName ||
+                    'Delivery Zone'}{' '}
+                  Verified
+                </span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="verify-location-btn"
+                onClick={handleVerifyLocation}
+                disabled={locating}
+                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.99] text-blue-950 font-bold text-sm flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-70"
+              >
+                <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{locating ? 'Checking GPS…' : 'Verify My Location'}</span>
+              </button>
+            )}
           </div>
 
-          {zoneEval && (
+          {zoneEval && (!usingSavedVerifiedLocation || zoneEval.blocked) && (
             <div
               role="status"
               data-testid="hero-zone-status-banner"
@@ -2624,13 +2812,36 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
               </div>
 
               <div>
-                <label
-                  htmlFor="checkout-address"
-                  className="block text-sm font-semibold text-slate-800 mb-1"
-                >
-                  House/Flat No. &amp; Nearby Landmark
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="checkout-address"
+                    className="block text-sm font-semibold text-slate-800"
+                  >
+                    House/Flat No. &amp; Nearby Landmark
+                  </label>
+                  {usingSavedVerifiedLocation && !isOutsideDeliveryRadius && (
+                    <button
+                      type="button"
+                      data-testid="checkout-change-address-btn"
+                      onClick={handleStartChangeAddress}
+                      className="text-xs font-bold text-blue-700 hover:text-blue-900 underline underline-offset-2 cursor-pointer"
+                    >
+                      Change Address
+                    </button>
+                  )}
+                  {needsLocationReverify && savedVerifiedLocation && (
+                    <button
+                      type="button"
+                      data-testid="checkout-keep-saved-address-btn"
+                      onClick={handleCancelChangeAddress}
+                      className="text-xs font-bold text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+                    >
+                      Keep Saved Address
+                    </button>
+                  )}
+                </div>
                 <textarea
+                  ref={checkoutAddressRef}
                   id="checkout-address"
                   rows={2}
                   required
@@ -2643,153 +2854,194 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
                   <p className="text-xs text-red-600 mt-1">{formErrors.address}</p>
                 )}
 
-                {/* GPS & Map Pin Location Verification against Active Delivery Zones */}
-                <div
-                  className={`mt-3 rounded-xl border p-3.5 space-y-2.5 ${
-                    isOutsideDeliveryRadius
-                      ? 'bg-red-50 border-red-300'
-                      : hasValidGps
-                        ? 'bg-emerald-50 border-emerald-300'
-                        : isLocationVerificationRequired
-                          ? 'bg-amber-50 border-amber-300'
-                          : 'bg-blue-50/70 border-blue-200'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
+                {/* Saved Location Confirmation OR GPS / Map Pin Verification (only asked on first visit or when changing address) */}
+                {usingSavedVerifiedLocation && !isOutsideDeliveryRadius ? (
+                  <div
+                    data-testid="checkout-saved-location-card"
+                    className="mt-3 rounded-xl border bg-emerald-50 border-emerald-300 p-3.5 flex items-start justify-between gap-3"
+                  >
                     <div className="min-w-0">
                       <p
                         data-testid="checkout-zone-status-heading"
-                        className={`text-xs font-bold flex items-center gap-1.5 ${
-                          isOutsideDeliveryRadius
-                            ? 'text-red-900'
-                            : hasValidGps
-                              ? 'text-emerald-900'
-                              : isLocationVerificationRequired
-                                ? 'text-amber-950'
-                                : 'text-blue-950'
+                        className="text-xs font-bold text-emerald-900 flex items-center gap-1.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                        <span>
+                          {zoneEval?.matchedZone?.name || savedVerifiedLocation?.deliveryZoneName
+                            ? `Delivery Zone Matched: ${
+                                zoneEval?.matchedZone?.name ||
+                                savedVerifiedLocation?.deliveryZoneName
+                              }`
+                            : 'Saved Delivery Location Verified'}
+                        </span>
+                      </p>
+                      <p
+                        data-testid="checkout-zone-status-detail"
+                        className="text-xs text-emerald-800 font-medium mt-0.5 tabular-nums"
+                      >
+                        Using saved verified location
+                        {zoneEval?.distanceKm !== null && zoneEval?.distanceKm !== undefined
+                          ? ` · ${formatDistanceKm(zoneEval.distanceKm)} from zone center`
+                          : ''}
+                        {activeVerifiedLocation
+                          ? ` (${activeVerifiedLocation.lat.toFixed(5)}, ${activeVerifiedLocation.lng.toFixed(5)})`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    className={`mt-3 rounded-xl border p-3.5 space-y-2.5 ${
+                      isOutsideDeliveryRadius
+                        ? 'bg-red-50 border-red-300'
+                        : hasValidGps
+                          ? 'bg-emerald-50 border-emerald-300'
+                          : isLocationVerificationRequired
+                            ? 'bg-amber-50 border-amber-300'
+                            : 'bg-blue-50/70 border-blue-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p
+                          data-testid="checkout-zone-status-heading"
+                          className={`text-xs font-bold flex items-center gap-1.5 ${
+                            isOutsideDeliveryRadius
+                              ? 'text-red-900'
+                              : hasValidGps
+                                ? 'text-emerald-900'
+                                : isLocationVerificationRequired
+                                  ? 'text-amber-950'
+                                  : 'text-blue-950'
+                          }`}
+                        >
+                          <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            {isOutsideDeliveryRadius
+                              ? 'Outside Active Service Zones'
+                              : needsLocationReverify
+                                ? 'Verify New Delivery Address Location'
+                                : hasValidGps && zoneEval?.matchedZone
+                                  ? `Delivery Zone Matched: ${zoneEval.matchedZone.name}`
+                                  : hasValidGps
+                                    ? 'Current GPS Location Captured'
+                                    : isLocationVerificationRequired
+                                      ? 'Location Check Required (Active Delivery Zones)'
+                                      : 'GPS Location (Optional — Helps Faster Delivery)'}
+                          </span>
+                        </p>
+                        {hasValidGps && activeVerifiedLocation ? (
+                          <p
+                            data-testid="checkout-zone-status-detail"
+                            className={`text-xs tabular-nums mt-0.5 ${
+                              isOutsideDeliveryRadius
+                                ? 'text-red-800 font-semibold'
+                                : 'text-emerald-800 font-medium'
+                            }`}
+                          >
+                            {isOutsideDeliveryRadius
+                              ? zoneEval?.message || OUTSIDE_ACTIVE_ZONES_MESSAGE
+                              : zoneEval?.matchedZone
+                                ? `${zoneEval.matchedZone.name} · ${
+                                    zoneEval.distanceKm !== null
+                                      ? formatDistanceKm(zoneEval.distanceKm)
+                                      : ''
+                                  } from zone center (${activeVerifiedLocation.lat.toFixed(5)}, ${activeVerifiedLocation.lng.toFixed(5)})`
+                                : `Coordinates: ${activeVerifiedLocation.lat.toFixed(5)}, ${activeVerifiedLocation.lng.toFixed(5)}${
+                                    zoneEval?.distanceKm !== null && zoneEval?.distanceKm !== undefined
+                                      ? ` · ${formatDistanceKm(zoneEval.distanceKm)} from store`
+                                      : ''
+                                  }`}
+                          </p>
+                        ) : (
+                          <p
+                            data-testid="checkout-zone-status-detail"
+                            className={`text-xs mt-0.5 ${
+                              isLocationVerificationRequired
+                                ? 'text-amber-900 font-medium'
+                                : 'text-blue-900'
+                            }`}
+                          >
+                            {needsLocationReverify
+                              ? 'You changed your delivery address. Share your current GPS location or pick the new location on the map to verify your delivery zone.'
+                              : hasMultiZoneConfig
+                                ? `Tap "Share Current Location" or pick a map pin once to save your location for future orders (${activeDeliveryZones.length} active ${
+                                    activeDeliveryZones.length === 1 ? 'zone' : 'zones'
+                                  }).`
+                                : storeSettings.radiusEnabled
+                                  ? `Tap "Share Current Location" to verify you are within our ${storeSettings.deliveryRadiusKm} km delivery zone.`
+                                  : 'Share your GPS pin if available, or place your order directly using your written address.'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={locating}
+                        onClick={handleVerifyLocation}
+                        data-testid="checkout-share-gps-btn"
+                        className={`w-full min-h-[46px] px-3.5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
+                          hasValidGps && !isOutsideDeliveryRadius
+                            ? 'bg-white border border-emerald-400 text-emerald-900 hover:bg-emerald-100'
+                            : isLocationVerificationRequired
+                              ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                              : 'bg-white border border-blue-300 text-blue-800 hover:bg-blue-100'
                         }`}
                       >
                         <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>
-                          {isOutsideDeliveryRadius
-                            ? 'Outside Active Service Zones'
-                            : hasValidGps && zoneEval?.matchedZone
-                              ? `Delivery Zone Matched: ${zoneEval.matchedZone.name}`
-                              : hasValidGps
-                                ? 'Current GPS Location Captured'
-                                : isLocationVerificationRequired
-                                  ? 'Location Check Required (Active Delivery Zones)'
-                                  : 'GPS Location (Optional — Helps Faster Delivery)'}
+                          {locating
+                            ? 'Capturing GPS…'
+                            : hasValidGps
+                              ? 'Refresh GPS'
+                              : 'Share Current Location'}
                         </span>
-                      </p>
-                      {hasValidGps && customerLocation ? (
-                        <p
-                          data-testid="checkout-zone-status-detail"
-                          className={`text-xs tabular-nums mt-0.5 ${
-                            isOutsideDeliveryRadius
-                              ? 'text-red-800 font-semibold'
-                              : 'text-emerald-800 font-medium'
-                          }`}
-                        >
-                          {isOutsideDeliveryRadius
-                            ? zoneEval?.message || OUTSIDE_ACTIVE_ZONES_MESSAGE
-                            : zoneEval?.matchedZone
-                              ? `${zoneEval.matchedZone.name} · ${
-                                  zoneEval.distanceKm !== null
-                                    ? formatDistanceKm(zoneEval.distanceKm)
-                                    : ''
-                                } from zone center (${customerLocation.lat.toFixed(5)}, ${customerLocation.lng.toFixed(5)})`
-                              : `Coordinates: ${customerLocation.lat.toFixed(5)}, ${customerLocation.lng.toFixed(5)}${
-                                  zoneEval?.distanceKm !== null && zoneEval?.distanceKm !== undefined
-                                    ? ` · ${formatDistanceKm(zoneEval.distanceKm)} from store`
-                                    : ''
-                                }`}
-                        </p>
-                      ) : (
-                        <p
-                          className={`text-xs mt-0.5 ${
-                            isLocationVerificationRequired
-                              ? 'text-amber-900 font-medium'
-                              : 'text-blue-900'
-                          }`}
-                        >
-                          {hasMultiZoneConfig
-                            ? `Tap "Share Current Location" or pick a map pin to verify delivery in our ${activeDeliveryZones.length} active ${
-                                activeDeliveryZones.length === 1 ? 'zone' : 'zones'
-                              }.`
-                            : storeSettings.radiusEnabled
-                              ? `Tap "Share Current Location" to verify you are within our ${storeSettings.deliveryRadiusKm} km delivery zone.`
-                              : 'Share your GPS pin if available, or place your order directly using your written address.'}
-                        </p>
-                      )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setMapPickerOpen((prev) => !prev)}
+                        data-testid="checkout-toggle-map-picker-btn"
+                        aria-expanded={mapPickerOpen}
+                        className="w-full min-h-[46px] px-3.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <MapPin className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
+                        <span>
+                          {mapPickerOpen ? 'Hide Map Picker' : 'Pick Location on Map'}
+                        </span>
+                      </button>
                     </div>
+
+                    {mapPickerOpen && (
+                      <MapPinPicker
+                        selectedPoint={activeVerifiedLocation}
+                        activeZones={activeDeliveryZones}
+                        onSelectPoint={(pt) => applySelectedLocation(pt, false)}
+                      />
+                    )}
+
+                    {formErrors.location && (
+                      <p
+                        role="alert"
+                        data-testid="gps-required-alert"
+                        className="text-xs text-red-700 font-bold"
+                      >
+                        {formErrors.location}
+                      </p>
+                    )}
+
+                    {locationError && (
+                      <p role="status" className="text-xs text-amber-900 font-medium">
+                        {locationError}
+                        {!isLocationVerificationRequired
+                          ? ' You can still place your order using your address.'
+                          : ''}
+                      </p>
+                    )}
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={locating}
-                      onClick={handleVerifyLocation}
-                      data-testid="checkout-share-gps-btn"
-                      className={`w-full min-h-[46px] px-3.5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
-                        hasValidGps && !isOutsideDeliveryRadius
-                          ? 'bg-white border border-emerald-400 text-emerald-900 hover:bg-emerald-100'
-                          : isLocationVerificationRequired
-                            ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                            : 'bg-white border border-blue-300 text-blue-800 hover:bg-blue-100'
-                      }`}
-                    >
-                      <LocateFixed className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>
-                        {locating
-                          ? 'Capturing GPS…'
-                          : hasValidGps
-                            ? 'Refresh GPS'
-                            : 'Share Current Location'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setMapPickerOpen((prev) => !prev)}
-                      data-testid="checkout-toggle-map-picker-btn"
-                      aria-expanded={mapPickerOpen}
-                      className="w-full min-h-[46px] px-3.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <MapPin className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
-                      <span>
-                        {mapPickerOpen ? 'Hide Map Picker' : 'Pick Location on Map'}
-                      </span>
-                    </button>
-                  </div>
-
-                  {mapPickerOpen && (
-                    <MapPinPicker
-                      selectedPoint={customerLocation}
-                      activeZones={activeDeliveryZones}
-                      onSelectPoint={(pt) => applySelectedLocation(pt, false)}
-                    />
-                  )}
-
-                  {formErrors.location && (
-                    <p
-                      role="alert"
-                      data-testid="gps-required-alert"
-                      className="text-xs text-red-700 font-bold"
-                    >
-                      {formErrors.location}
-                    </p>
-                  )}
-
-                  {locationError && (
-                    <p role="status" className="text-xs text-amber-900 font-medium">
-                      {locationError}
-                      {!isLocationVerificationRequired
-                        ? ' You can still place your order using your address.'
-                        : ''}
-                    </p>
-                  )}
-                </div>
+                )}
               </div>
 
               {/* Floor & Lift Policy + Required Selectors */}

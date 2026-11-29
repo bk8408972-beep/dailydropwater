@@ -1,137 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildHydratedRiderFromSession,
-  clearCustomerProfile,
-  clearOwnerSession,
-  clearRiderSession,
-  CUSTOMER_PROFILE_STORAGE_KEY,
-  loadCustomerProfile,
-  loadOwnerSession,
-  loadRiderSession,
-  OWNER_SESSION_STORAGE_KEY,
-  RIDER_SESSION_STORAGE_KEY,
-  saveCustomerProfile,
-  saveOwnerSession,
-  saveRiderSession,
+  clearSavedCustomerLocation,
+  CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY,
+  hasCustomerAddressChanged,
+  loadSavedCustomerLocation,
+  saveVerifiedCustomerLocation,
   type StorageLike,
 } from './sessionStorage';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
   return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
+    getItem(key) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key, value) {
       map.set(key, value);
     },
-    removeItem: (key) => {
+    removeItem(key) {
       map.delete(key);
     },
   };
 }
 
-test('Owner persistent session saves, reloads cleanly, and clears on logout', () => {
+test('saveVerifiedCustomerLocation persists GPS, address, and matched zone and loads cleanly', () => {
   const storage = createMemoryStorage();
-  assert.equal(loadOwnerSession(storage), null);
-
-  const saved = saveOwnerSession(storage, 1700000000000);
-  assert.equal(saved.authenticated, true);
-  assert.equal(saved.loggedInAt, 1700000000000);
-
-  const loaded = loadOwnerSession(storage);
-  assert.deepEqual(loaded, { authenticated: true, loggedInAt: 1700000000000 });
-
-  // Corrupt JSON does not throw
-  storage.setItem(OWNER_SESSION_STORAGE_KEY, '{bad-json');
-  assert.equal(loadOwnerSession(storage), null);
-
-  saveOwnerSession(storage);
-  clearOwnerSession(storage);
-  assert.equal(loadOwnerSession(storage), null);
-});
-
-test('Rider persistent session saves login + Duty ON/OFF state and hydrates cleanly on reopen', () => {
-  const storage = createMemoryStorage();
-  assert.equal(loadRiderSession(storage), null);
-
-  saveRiderSession(
+  const saved = saveVerifiedCustomerLocation(
     {
-      id: 'dd005',
-      name: 'Imran Rider',
-      mobile: '9848011122',
-      isOnline: true,
-      dutyOnTime: 1700000123456,
+      lat: 17.39944123,
+      lng: 78.40746199,
+      address: '  Flat 204, Green View Apartments, Tolichowki  ',
+      deliveryZoneId: 'tolichowki',
+      deliveryZoneName: 'Tolichowki',
+      areaName: 'Tolichowki, Hyderabad',
     },
     storage,
     1700000000000
   );
 
-  const loaded = loadRiderSession(storage);
-  assert.ok(loaded);
-  assert.equal(loaded.riderId, 'DD005');
-  assert.equal(loaded.name, 'Imran Rider');
-  assert.equal(loaded.isOnline, true);
-  assert.equal(loaded.dutyOnTime, 1700000123456);
+  assert.ok(saved);
+  assert.equal(saved.lat, 17.399441);
+  assert.equal(saved.lng, 78.407462);
+  assert.equal(saved.address, 'Flat 204, Green View Apartments, Tolichowki');
+  assert.equal(saved.deliveryZoneId, 'tolichowki');
+  assert.equal(saved.deliveryZoneName, 'Tolichowki');
+  assert.equal(saved.verifiedAt, 1700000000000);
 
-  const hydrated = buildHydratedRiderFromSession(loaded);
-  assert.equal(hydrated.id, 'DD005');
-  assert.equal(hydrated.isOnline, true);
-  assert.equal(hydrated.isActive, true);
-  assert.equal(hydrated.password, '');
-
-  // Switching Duty OFF persists cleanly
-  saveRiderSession(
-    {
-      id: 'DD005',
-      name: 'Imran Rider',
-      mobile: '9848011122',
-      isOnline: false,
-      dutyOnTime: 1700000123456,
-    },
-    storage,
-    loaded.loggedInAt
-  );
-  assert.equal(loadRiderSession(storage)?.isOnline, false);
-
-  // Corrupt JSON handled safely
-  storage.setItem(RIDER_SESSION_STORAGE_KEY, 'not-json');
-  assert.equal(loadRiderSession(storage), null);
-
-  clearRiderSession(storage);
-  assert.equal(loadRiderSession(storage), null);
-});
-
-test('Customer profile persists across restarts without passwords and clears cleanly on logout', () => {
-  const storage = createMemoryStorage();
-  assert.equal(loadCustomerProfile(storage), null);
-
-  const saved = saveCustomerProfile(
-    {
-      name: 'Farhan Ahmed',
-      mobile: '+91 98480 12345',
-      address: 'Flat 301, Al-Hasnath Colony, Tolichowki',
-    },
-    storage,
-    1700000000000
-  );
-  assert.deepEqual(saved, {
-    name: 'Farhan Ahmed',
-    mobile: '9848012345',
-    address: 'Flat 301, Al-Hasnath Colony, Tolichowki',
-    updatedAt: 1700000000000,
-  });
-
-  const loaded = loadCustomerProfile(storage);
+  const loaded = loadSavedCustomerLocation(storage);
   assert.deepEqual(loaded, saved);
 
-  // Corrupt JSON does not throw
-  storage.setItem(CUSTOMER_PROFILE_STORAGE_KEY, '{corrupt');
-  assert.equal(loadCustomerProfile(storage), null);
+  clearSavedCustomerLocation(storage);
+  assert.equal(loadSavedCustomerLocation(storage), null);
+});
 
-  saveCustomerProfile(
-    { name: 'Farhan', mobile: '9848012345', address: 'Tolichowki' },
-    storage
+test('loadSavedCustomerLocation rejects corrupted or out-of-range coordinates', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(
+    CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY,
+    JSON.stringify({ lat: 999, lng: 78.4, address: 'Bad', deliveryZoneId: 'z1' })
   );
-  clearCustomerProfile(storage);
-  assert.equal(loadCustomerProfile(storage), null);
+  assert.equal(loadSavedCustomerLocation(storage), null);
+
+  storage.setItem(CUSTOMER_VERIFIED_LOCATION_STORAGE_KEY, '{not-json');
+  assert.equal(loadSavedCustomerLocation(storage), null);
+});
+
+test('hasCustomerAddressChanged detects new addresses while ignoring minor casing/whitespace edits', () => {
+  assert.equal(hasCustomerAddressChanged('', 'Flat 204, Green View'), false);
+  assert.equal(
+    hasCustomerAddressChanged(
+      'Flat 204, Green View Apartments',
+      '  flat 204,   green view apartments '
+    ),
+    false
+  );
+  assert.equal(
+    hasCustomerAddressChanged(
+      'Flat 204, Green View Apartments',
+      'Plot 55, Manikonda Main Road'
+    ),
+    true
+  );
 });

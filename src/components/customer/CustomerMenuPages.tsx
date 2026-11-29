@@ -38,7 +38,7 @@ export type CustomerMenuPage = 'profile' | 'history' | 'privacy' | 'support';
 export const CUSTOMER_SUPPORT_PHONE = '9885138592';
 export const CUSTOMER_SUPPORT_HOURS = '10:00 AM – 7:00 PM';
 export const CUSTOMER_PRIVACY_POLICY_TEXT =
-  '🔒 100% Trustable & Safe App — Every 7 days we clear your completed order data to keep your personal information 100% safe and private.';
+  '🔒 100% Trustable & Safe App — We retain your order history for 45 days for your convenience, after which completed order data is cleared to keep your personal information 100% safe and private.';
 
 interface CustomerMenuPagesProps {
   page: CustomerMenuPage;
@@ -480,8 +480,8 @@ export function CustomerMenuPages({
                   to verify delivery coverage and deliver your water cans accurately.
                 </p>
                 <p>
-                  • Completed orders older than 7 days are automatically cleaned of
-                  personal delivery details while retaining only anonymized financial
+                  • Completed orders older than 45 days are cleared of personal
+                  delivery details while retaining only anonymized financial
                   accounting totals.
                 </p>
                 <p>
