@@ -1,6 +1,7 @@
 import { ArrowLeft, Copy, Lock, Mail, MapPin, Phone, ShieldCheck, Trash2, UserX } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { BrandLogo } from './BrandLogo';
+import { BusinessLegalDetailsCard } from './BusinessLegalDetailsCard';
 import { copyPhoneNumber, triggerPhoneCall } from '../utils/androidIntents';
 import {
   CUSTOMER_SUPPORT_HOURS,
@@ -63,7 +64,7 @@ export function PrivacyPolicyScreen({ onBackToApp }: PrivacyPolicyScreenProps) {
         </div>
       </header>
 
-      <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10">
+      <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
         <article className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-6">
           <div className="border-b border-slate-100 pb-5">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-blue-700 uppercase tracking-wider mb-2">
@@ -117,19 +118,19 @@ export function PrivacyPolicyScreen({ onBackToApp }: PrivacyPolicyScreenProps) {
           <section className="space-y-2.5">
             <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
               <Trash2 className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
-              <span>2. Automatic 7-Day Data Cleanup</span>
+              <span>2. 45-Day Data Cleanup</span>
             </h2>
             <div
-              data-testid="privacy-7day-cleanup-box"
+              data-testid="privacy-45day-cleanup-box"
               className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-sm text-emerald-950 leading-relaxed"
             >
               <strong>
-                DailyDrop Water automatically clears completed customer order details and
-                personal information every 7 days.
+                DailyDrop Water retains completed customer order details for 45 days, after
+                which personal information is cleared.
               </strong>{' '}
               Once orders are completed (Delivered or Rejected), associated customer names,
               mobile numbers, delivery addresses, GPS coordinates, and delivery proof photos
-              are permanently purged during our 7-day cleanup cycle, retaining only
+              are permanently purged during our 45-day cleanup cycle, retaining only
               anonymized financial totals for store accounting.
             </div>
             <p className="text-sm text-slate-700 leading-relaxed">
@@ -144,7 +145,7 @@ export function PrivacyPolicyScreen({ onBackToApp }: PrivacyPolicyScreenProps) {
               <span>3. Instant Self-Service Account &amp; Data Deletion</span>
             </h2>
             <p className="text-sm text-slate-700 leading-relaxed">
-              You do not have to wait 7 days to erase your profile. At any time, open the{' '}
+              You do not have to wait 45 days to erase your profile. At any time, open the{' '}
               <strong>Customer App (⋮ Menu → Profile &amp; Login / Logout)</strong> and tap{' '}
               <strong>&ldquo;Delete My Profile &amp; Data&rdquo;</strong> to immediately delete
               your saved customer profile from our database, clear all local device data, and
@@ -228,6 +229,8 @@ export function PrivacyPolicyScreen({ onBackToApp }: PrivacyPolicyScreenProps) {
             </button>
           </div>
         </article>
+
+        <BusinessLegalDetailsCard testId="privacy-business-legal-card" />
       </main>
     </div>
   );

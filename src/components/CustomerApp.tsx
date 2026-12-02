@@ -146,6 +146,7 @@ import {
 } from '../utils/customerFeatures';
 import { ProductImage } from './ProductImage';
 import { BrandLogo } from './BrandLogo';
+import { BusinessLegalDetailsCard } from './BusinessLegalDetailsCard';
 import { LiveOrderMap } from './LiveOrderMap';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BackExitToast } from './BackExitToast';
@@ -2563,7 +2564,9 @@ export function CustomerApp({ onOpenPrivacy }: CustomerAppProps) {
       </main>
 
       {/* Play Store / Customer Transparency Footer */}
-      <footer className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 pt-6 border-t border-slate-200">
+      <footer className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 pt-6 border-t border-slate-200 space-y-5">
+        <BusinessLegalDetailsCard compact testId="footer-business-legal-card" />
+
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
           <div className="text-center sm:text-left">
             <p className="font-bold text-slate-800">DailyDrop Water</p>

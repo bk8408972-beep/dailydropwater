@@ -32,6 +32,7 @@ import {
   sanitizePhone10,
   sanitizeTextInput,
 } from '../../utils/security';
+import { BusinessLegalDetailsCard } from '../BusinessLegalDetailsCard';
 
 export type CustomerMenuPage = 'profile' | 'history' | 'privacy' | 'support';
 
@@ -452,54 +453,61 @@ export function CustomerMenuPages({
           )}
 
           {page === 'privacy' && (
-            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+            <div className="space-y-4">
+              <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-slate-900">
+                      Privacy &amp; Data Protection
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      DailyDrop Water · Customer Data Safety Guarantee
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="font-display text-lg font-bold text-slate-900">
-                    Privacy &amp; Data Protection
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    DailyDrop Water · Customer Data Safety Guarantee
+
+                <div
+                  data-testid="customer-privacy-statement"
+                  className="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 text-sm font-bold text-emerald-950 leading-relaxed"
+                >
+                  {CUSTOMER_PRIVACY_POLICY_TEXT}
+                </div>
+
+                <div className="space-y-2 text-sm text-slate-700 leading-relaxed">
+                  <p>
+                    • Your name, phone number, address, and GPS location are used strictly
+                    to verify delivery coverage and deliver your water cans accurately.
+                  </p>
+                  <p>
+                    • Completed orders older than 45 days are cleared of personal
+                    delivery details while retaining only anonymized financial
+                    accounting totals.
+                  </p>
+                  <p>
+                    • We never sell, rent, or share your phone number with third-party
+                    advertisers.
                   </p>
                 </div>
-              </div>
 
-              <div
-                data-testid="customer-privacy-statement"
-                className="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 text-sm font-bold text-emerald-950 leading-relaxed"
-              >
-                {CUSTOMER_PRIVACY_POLICY_TEXT}
-              </div>
+                {onOpenFullPrivacy && (
+                  <button
+                    type="button"
+                    onClick={onOpenFullPrivacy}
+                    className="min-h-[44px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs cursor-pointer"
+                  >
+                    Read Full Play Store Privacy Policy
+                  </button>
+                )}
+              </section>
 
-              <div className="space-y-2 text-sm text-slate-700 leading-relaxed">
-                <p>
-                  • Your name, phone number, address, and GPS location are used strictly
-                  to verify delivery coverage and deliver your water cans accurately.
-                </p>
-                <p>
-                  • Completed orders older than 45 days are cleared of personal
-                  delivery details while retaining only anonymized financial
-                  accounting totals.
-                </p>
-                <p>
-                  • We never sell, rent, or share your phone number with third-party
-                  advertisers.
-                </p>
-              </div>
-
-              {onOpenFullPrivacy && (
-                <button
-                  type="button"
-                  onClick={onOpenFullPrivacy}
-                  className="min-h-[44px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs cursor-pointer"
-                >
-                  Read Full Play Store Privacy Policy
-                </button>
-              )}
-            </section>
+              <BusinessLegalDetailsCard
+                compact
+                testId="menu-privacy-business-legal-card"
+              />
+            </div>
           )}
 
           {page === 'support' && (
